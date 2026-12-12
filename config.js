@@ -12,7 +12,15 @@
 //      projectId: "runrun-xxxx",
 //      appId: "1:123:web:abc"
 //    };
-export const FIREBASE = null;
+export const FIREBASE = {
+  apiKey: "AIzaSyDlKr4MQy_wnqP5fxfjq9JNQUqXxXcsR6Y",
+  authDomain: "runrun-65b16.firebaseapp.com",
+  databaseURL: "https://runrun-65b16-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "runrun-65b16",
+  storageBucket: "runrun-65b16.firebasestorage.app",
+  messagingSenderId: "442766622552",
+  appId: "1:442766622552:web:b3b044b6e5ac957d692f2d"
+};
 
 // 2) AI 調度員的 Cloudflare Worker 網址（AI 用）
 //    例如：export const AI_URL = "https://runrun-ai.你的帳號.workers.dev";
