@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>我們跑跑去</title>
+<meta name="description" content="讓配速不同的好朋友也能一起跑：分岔再會合的路線規劃與 GPS 伴跑。">
+<meta name="theme-color" content="#F7F3EF">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Huninn&family=Noto+Sans+TC:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#F7F3EF;--card:#FFFFFF;--ink:#1F1F1F;--mut:#625B55;--line:#E6DED6;--y:#FFE59A;--p:#FFB5C1;--b:#A9D3FF;--m:#B7E1D1}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Huninn','Noto Sans TC',sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3{font-weight:400;line-height:1.15;margin:0}
+p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #5B8DEF;outline-offset:2px}
+main{max-width:560px;margin:0 auto;padding:16px 16px 40px;display:grid;gap:16px}
+.card{background:var(--card);border-radius:28px;padding:20px;display:grid;gap:14px}
+.card h2{font-size:22px}
+.mut{color:var(--mut);font-size:14px}
+.pill{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;border:0;border-radius:999px;background:var(--ink);color:#fff;padding:8px 8px 8px 22px;min-height:56px;font-size:17px}
+.pill i{width:40px;height:40px;border-radius:50%;background:var(--y);color:var(--ink);display:grid;place-items:center;font-style:normal;flex:none}
+.pill:disabled{opacity:.45}
+.ghost{border:1.5px solid var(--ink);background:var(--card);border-radius:999px;min-height:48px;padding:0 18px}
+.blob{width:34px;height:32px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1.5px solid var(--ink);flex:none}
+.blob::before,.blob::after{content:"";width:4px;height:5px;border-radius:50%;background:var(--ink)}
+.c0{background:var(--p);border-radius:58% 42% 55% 45%/50% 60% 40% 50%}
+.c1{background:var(--b);border-radius:50% 50% 46% 54%/55% 48% 52% 45%}
+.c2{background:var(--m);border-radius:45% 55% 60% 40%/60% 45% 55% 40%}
+.c3{background:var(--y);border-radius:52% 48% 44% 56%/48% 56% 44% 52%}
+.c4{background:#FFD3A8;border-radius:58% 42% 55% 45%/50% 60% 40% 50%}
+.c5{background:#D9C8FF;border-radius:50% 50% 46% 54%/55% 48% 52% 45%}
+.ging{background-color:#FFF6D6;background-image:linear-gradient(90deg,rgba(255,229,154,.6) 50%,transparent 50%),linear-gradient(rgba(255,229,154,.6) 50%,transparent 50%);background-size:24px 24px}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:center;gap:12px;padding:6px 4px 0}
+.top h1{font-size:28px;margin-right:auto}
+.hero{border-radius:32px;padding:24px;display:grid;gap:8px}
+.hero h2{font-size:clamp(30px,8vw,40px);line-height:1.1}
+</style>
+<main id="setup">
+  <div class="top">
+    <svg width="58" height="36" viewBox="0 0 54 34" aria-hidden="true"><path d="M16 3c8-1 13 6 12 14s-7 14-14 13S1 24 2 16 8 4 16 3z" fill="#FFB5C1"/><path d="M30 2c7 0 12 5 11 12s-6 11-13 10-10-6-9-12 5-10 11-10z" fill="#A9D3FF"/><path d="M42 12c6 1 10 7 8 13s-8 8-13 6-8-7-6-12 5-8 11-7z" fill="#B7E1D1"/><circle cx="12" cy="17" r="1.8" fill="#1F1F1F"/><circle cx="18" cy="17" r="1.8" fill="#1F1F1F"/><circle cx="27" cy="12" r="1.8" fill="#1F1F1F"/><circle cx="33" cy="12" r="1.8" fill="#1F1F1F"/><circle cx="39" cy="22" r="1.8" fill="#1F1F1F"/><circle cx="45" cy="22" r="1.8" fill="#1F1F1F"/></svg>
+    <h1>我們跑跑去</h1>
+  </div>
+  <section class="hero ging">
+    <h2>身體分開跑，<br>感覺一起跑。</h2>
+    <p>填好每個人的配速，在地圖點一個會合點。快的人多繞一段、慢的人不被丟下，大家同一刻到。</p>
+  </section>
+
+<style>
+.mem{display:grid;grid-template-columns:34px minmax(0,1fr) 76px 66px 40px;gap:8px;align-items:center}
+.mem input{width:100%;height:46px;border-radius:14px;border:1.5px solid var(--line);background:var(--bg);padding:0 10px;font-size:16px}
+.hd{display:grid;grid-template-columns:34px minmax(0,1fr) 76px 66px 40px;gap:8px;font-size:13px;color:var(--mut)}
+.del{width:40px;height:40px;border-radius:50%;border:1.5px solid var(--line);background:var(--card)}
+</style>
+  <section class="card">
+    <h2>跑團成員（2–6 人）</h2>
+    <div class="hd"><span></span><span>名字</span><span>配速 分/km</span><span>最多 km</span><span></span></div>
+    <div id="mems" style="display:grid;gap:10px"></div>
+    <button class="ghost" id="add" type="button" style="justify-self:start">＋ 加一位</button>
+  </section>
+
+<style>
+#map{height:300px;border-radius:22px;overflow:hidden;border:1.5px solid var(--ink);z-index:0}
+.mapbtns{display:flex;gap:8px;flex-wrap:wrap}
+.star{font-size:30px;line-height:1;text-shadow:0 0 2px #1F1F1F}
+</style>
+  <section class="card">
+    <h2>起點與會合點</h2>
+    <p class="mut" id="maptip">先按「用我的位置當起點」，再點地圖選會合點。</p>
+    <div id="map" role="application" aria-label="地圖：點一下設定會合點"></div>
+    <div class="mapbtns">
+      <button class="ghost" id="here" type="button">用我的位置當起點</button>
+      <button class="ghost" id="clearMeet" type="button">重選會合點</button>
+    </div>
+    <p id="geoInfo" class="mut"></p>
+  </section>
+
+<style>
+.row{display:grid;grid-template-columns:56px minmax(0,1fr) 64px;gap:10px;align-items:center}
+.bar{position:relative;height:22px;border-radius:999px;background:var(--line);overflow:hidden;display:flex}
+.bar span{height:100%}
+</style>
+  <section class="card" id="plan"></section>
+
+  <section class="card">
+    <h2>我是誰？</h2>
+    <label class="mut" for="who">選你自己，跑步時就照你的路線提醒你</label>
+    <select id="who" style="height:50px;border-radius:16px;border:1.5px solid var(--ink);background:var(--card);padding:0 12px;font-size:16px"></select>
+    <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="voice" checked style="width:22px;height:22px"> 語音提醒（建議戴耳機）</label>
+    <button class="pill" id="start" type="button">開始跑步<i aria-hidden="true">→</i></button>
+    <button class="ghost" id="invite" type="button">複製邀請連結給朋友</button>
+    <p class="mut" id="inviteMsg" role="status"></p>
+  </section>
+
+  <section class="card" id="histCard">
+    <h2>跑步紀錄</h2>
+    <div id="hist" style="display:grid;gap:10px"></div>
+  </section>
+  <p class="mut" style="text-align:center">定位只在你的手機上計算，不會上傳。</p>
+</main>
+
+<style>
+#run{min-height:100vh}
+.runtop{display:flex;align-items:center;gap:10px}
+.chip{background:var(--card);border-radius:999px;padding:8px 14px;display:inline-flex;align-items:center;gap:8px}
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.big div{background:var(--card);border-radius:20px;padding:12px;text-align:center}
+.big b{display:block;font-weight:400;font-size:clamp(22px,6.5vw,30px);line-height:1.1}
+.big span{font-size:12px;color:var(--mut)}
+.ringw{position:relative;width:min(100%,320px);aspect-ratio:1;justify-self:center}
+.ringw svg{width:100%;height:100%}
+.ctr{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:6px}
+.ctr strong{font-weight:400;font-size:clamp(44px,13vw,60px);line-height:1}
+.ctr em{font-style:normal;background:var(--y);border-radius:999px;padding:3px 12px;justify-self:center;font-size:15px}
+.coach{display:flex;gap:12px;align-items:center;background:var(--card);border-radius:22px;padding:14px 16px;min-height:72px}
+.coach .blob{width:40px;height:38px}
+#runmap{height:220px;border-radius:22px;overflow:hidden;border:1.5px solid var(--ink);z-index:0}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.cheer{border:2px solid var(--ink);background:var(--p);border-radius:999px;min-height:56px;font-size:17px}
+</style>
+<main id="run" class="hide">
+  <div class="runtop">
+    <span class="chip"><span class="blob" id="meBlob"></span><span id="meName"></span></span>
+    <span class="chip" style="margin-left:auto" id="gpsChip">定位中…</span>
+  </div>
+  <div class="ringw">
+    <svg id="ring" viewBox="0 0 320 320" role="img" aria-label="進度圓環：實心角色是你，虛線圈是計畫中的位置，頂端星星是會合點"></svg>
+    <div class="ctr"><strong id="cd">--:--</strong><em id="cdLabel">後會合</em></div>
+  </div>
+  <div class="big">
+    <div><b id="dist">0.00</b><span>已跑 km</span></div>
+    <div><b id="target">0.0</b><span>今天目標 km</span></div>
+    <div><b id="pace">--</b><span>目前配速</span></div>
+  </div>
+  <div class="coach" role="status" aria-live="polite"><span class="blob c3"></span><p id="coach">按下開始後，調度員會根據你的位置和時間提醒你。</p></div>
+  <div id="runmap" role="img" aria-label="你的軌跡與會合點"></div>
+  <div class="acts">
+    <button class="cheer" id="pause" type="button">暫停</button>
+    <button class="ghost" id="tired" type="button">我跑不動了</button>
+    <button class="ghost" id="arrived" type="button">我到會合點了</button>
+    <button class="ghost" id="stop" type="button">結束</button>
+  </div>
+  <div class="card hide" id="tiredBox">
+    <h2>沒關係，換大家來找你</h2>
+    <p>把下面這段傳到群組，朋友點連結就會看到你的位置，大家改往你這裡會合。</p>
+    <p id="tiredText" style="background:var(--bg);border-radius:14px;padding:12px;overflow-wrap:anywhere"></p>
+    <button class="pill" id="copyTired" type="button">複製訊息<i aria-hidden="true">→</i></button>
+  </div>
+</main>
+
+<main id="done" class="hide">
+  <section class="hero ging" style="gap:12px">
+    <h2>一起到了！</h2>
+    <p id="doneSub"></p>
+  </section>
+  <section class="card">
+    <div class="big" id="doneBig"></div>
+    <div id="doneMap" style="height:240px;border-radius:22px;overflow:hidden;border:1.5px solid var(--ink)"></div>
+    <button class="pill" id="share" type="button">複製跑步紀錄<i aria-hidden="true">→</i></button>
+    <button class="ghost" id="back" type="button">回到首頁</button>
+    <p class="mut" id="shareMsg" role="status"></p>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const COL=['#FFB5C1','#A9D3FF','#B7E1D1','#FFE59A','#FFD3A8','#D9C8FF'];
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+
+let S=store.get('rr-plan',{mem:[{n:'小快',p:5.5,k:5},{n:'小聊',p:7,k:4},{n:'小慢',p:8,k:3}],start:null,meet:null,who:2});
+const fromHash=()=>{const h=location.hash.match(/^#p=(.+)$/);if(!h)return;try{const j=JSON.parse(decodeURIComponent(escape(atob(h[1]))));if(Array.isArray(j.mem)&&j.mem.length>=2){S={...S,...j};$('#inviteMsg').textContent='已載入朋友傳來的路線，選「我是誰」後就能開始。'}}catch(e){}};
+fromHash();
+const save=()=>store.set('rr-plan',S);
+
+const hav=(a,b)=>{const R=6371,t=x=>x*Math.PI/180,dl=t(b[0]-a[0]),dn=t(b[1]-a[1]);const h=Math.sin(dl/2)**2+Math.cos(t(a[0]))*Math.cos(t(b[0]))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+const fmtT=m=>{m=Math.max(0,m);const mm=Math.floor(m),ss=Math.round((m-mm)*60);return (ss===60?mm+1:mm)+':'+String(ss===60?0:ss).padStart(2,'0')};
+const fmtP=p=>isFinite(p)&&p>0&&p<30?Math.floor(p)+"'"+String(Math.round((p%1)*60)).padStart(2,'0')+'"':'--';
+
+function compute(){
+  const ok=S.mem.map((m,i)=>({...m,i})).filter(m=>m.p>0&&m.k>0);
+  if(ok.length<2)return null;
+  const slow=ok.reduce((a,b)=>b.p>a.p?b:a);
+  const straight=S.start&&S.meet?hav(S.start,S.meet):0;
+  const D=Math.max(Math.min(...ok.map(m=>m.k)),straight*1.05);
+  const tog=Math.min(1,D/3),T=D*slow.p,tt=tog*slow.p;
+  const rows=ok.map(m=>{const main=D-tog;let own=Math.min((T-tt)/m.p,Math.max(main,m.k-tog));let br=Math.max(0,own-main);if(br<0.3)br=0;own=main+br;const arr=tt+own*m.p;return {...m,tot:tog+own,br,arr,slack:Math.max(0,T-arr)}});
+  return {D,tog,T,tt,rows,slow,straight};
+}
+
+function drawMem(){
+  $('#mems').innerHTML=S.mem.map((m,i)=>`<div class="mem"><span class="blob c${i}" aria-hidden="true"></span>
+  <input aria-label="第 ${i+1} 位名字" data-i="${i}" data-f="n" value="${esc(m.n)}">
+  <input aria-label="${esc(m.n)} 配速（分鐘每公里）" data-i="${i}" data-f="p" type="number" inputmode="decimal" step="0.1" min="3" max="12" value="${m.p}">
+  <input aria-label="${esc(m.n)} 最多公里" data-i="${i}" data-f="k" type="number" inputmode="decimal" step="0.5" min="1" max="42" value="${m.k}">
+  <button class="del" type="button" data-del="${i}" aria-label="移除 ${esc(m.n)}" ${S.mem.length<=2?'disabled':''}>×</button></div>`).join('');
+  $('#add').disabled=S.mem.length>=6;
+  $('#who').innerHTML=S.mem.map((m,i)=>`<option value="${i}" ${i===S.who?'selected':''}>${esc(m.n)}</option>`).join('');
+}
+function drawPlan(){
+  const c=compute();
+  if(!c){$('#plan').innerHTML='<h2>路線計算</h2><p>至少需要兩位跑友的配速和距離。</p>';return}
+  const warn=c.straight&&c.straight*1.05>Math.min(...S.mem.map(m=>m.k))?`<p class="mut">會合點直線就有 ${c.straight.toFixed(1)} km，已把主線拉長到 ${c.D.toFixed(1)} km。</p>`:'';
+  $('#plan').innerHTML=`<h2>第 ${Math.round(c.T)} 分鐘一起會合</h2><p class="mut">前 ${c.tog.toFixed(1)} km 大家配合 ${esc(c.slow.n)} 一起跑，之後各跑各的。</p>${warn}`+
+  c.rows.map(r=>{const a=c.tt/c.T*100,b=(r.tot-c.tog)*r.p/c.T*100;return `<div class="row"><span>${esc(r.n)}</span><div class="bar"><span style="width:${a}%;background:var(--y)"></span><span style="width:${Math.min(100-a,b)}%;background:${COL[r.i]}"></span>${r.slack>0.3?`<span style="width:${r.slack/c.T*100}%;background:repeating-linear-gradient(90deg,${COL[r.i]} 0 4px,transparent 4px 8px)"></span>`:''}</div><span>${r.tot.toFixed(1)} km</span></div>`}).join('')+
+  `<p class="mut">${c.rows.filter(r=>r.br>0).map(r=>`${esc(r.n)} 多繞 ${r.br.toFixed(1)} km`).concat(c.rows.filter(r=>r.slack>0.3).map(r=>`${esc(r.n)} 會早 ${Math.round(r.slack)} 分到，可以放慢`)).join('；')||'大家配速接近，全程一起跑。'}</p>`;
+}
+$('#mems').addEventListener('input',e=>{const t=e.target,i=+t.dataset.i,f=t.dataset.f;if(!f)return;S.mem[i][f]=f==='n'?t.value:(parseFloat(t.value)||0);save();drawPlan();if(f==='n')$('#who').options[i].textContent=t.value});
+$('#mems').addEventListener('click',e=>{const d=e.target.dataset.del;if(d===undefined||S.mem.length<=2)return;S.mem.splice(+d,1);if(S.who>=S.mem.length)S.who=0;save();drawMem();drawPlan()});
+$('#add').addEventListener('click',()=>{if(S.mem.length>=6)return;S.mem.push({n:'跑友'+(S.mem.length+1),p:6.5,k:4});save();drawMem();drawPlan()});
+$('#who').addEventListener('change',e=>{S.who=+e.target.value;save()});
+
+const L=window.L;let map,startM,meetM,line;
+const starIcon=()=>L.divIcon({className:'',html:'<span class="star">★</span>',iconSize:[30,30],iconAnchor:[15,18]});
+const dotIcon=c=>L.divIcon({className:'',html:`<span class="blob" style="background:${c};border-radius:50%"></span>`,iconSize:[34,32],iconAnchor:[17,16]});
+function initMap(){
+  if(!L){$('#maptip').textContent='地圖載入失敗，請檢查網路後重新整理。';return}
+  map=L.map('map',{zoomControl:true}).setView(S.start||S.meet||[22.627,120.266],15);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+  map.on('click',e=>{S.meet=[e.latlng.lat,e.latlng.lng];save();drawMarkers();drawPlan()});
+  drawMarkers();
+}
+function drawMarkers(){
+  if(!map)return;
+  [startM,meetM,line].forEach(x=>x&&map.removeLayer(x));
+  if(S.start)startM=L.marker(S.start,{icon:dotIcon('#1F1F1F')}).addTo(map).bindTooltip('起點');
+  if(S.meet)meetM=L.marker(S.meet,{icon:starIcon()}).addTo(map).bindTooltip('會合點');
+  if(S.start&&S.meet){line=L.polyline([S.start,S.meet],{color:'#1F1F1F',dashArray:'6 8',weight:2}).addTo(map);$('#geoInfo').textContent=`起點到會合點直線 ${hav(S.start,S.meet).toFixed(2)} km`}
+  else $('#geoInfo').textContent=S.start?'已設定起點，點地圖選會合點。':'';
+}
+$('#here').addEventListener('click',()=>{
+  if(!navigator.geolocation){$('#geoInfo').textContent='這個瀏覽器不支援定位。';return}
+  $('#geoInfo').textContent='取得位置中…';
+  navigator.geolocation.getCurrentPosition(p=>{S.start=[p.coords.latitude,p.coords.longitude];save();if(map)map.setView(S.start,16);drawMarkers();drawPlan()},
+  err=>{$('#geoInfo').textContent=err.code===1?'沒有定位權限：請到瀏覽器設定允許此網站使用位置。':'暫時抓不到位置，到空曠處再試一次。'},{enableHighAccuracy:true,timeout:15000});
+});
+$('#clearMeet').addEventListener('click',()=>{S.meet=null;save();drawMarkers();drawPlan()});
+
+$('#invite').addEventListener('click',async()=>{
+  const data=btoa(unescape(encodeURIComponent(JSON.stringify({mem:S.mem,start:S.start,meet:S.meet}))));
+  const url=location.href.split('#')[0]+'#p='+data;
+  try{await navigator.clipboard.writeText('一起跑跑去！點連結選你自己就能開始：'+url);$('#inviteMsg').textContent='已複製，貼到群組吧。'}
+  catch(e){$('#inviteMsg').textContent=url}
+});
+
+/* ---------- 跑步 ---------- */
+let R=null,watchId=null,wake=null,runMap,runLine,runMe;
+const say=t=>{if(!R||!R.voice||!('speechSynthesis' in window))return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='zh-TW';u.rate=1.05;speechSynthesis.speak(u)}catch(e){}};
+const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
+async function lockScreen(){try{if('wakeLock' in navigator)wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(R&&!R.done&&document.visibilityState==='visible')lockScreen()});
+
+function show(id){['setup','run','done'].forEach(x=>$('#'+x).classList.toggle('hide',x!==id));window.scrollTo(0,0)}
+
+$('#start').addEventListener('click',()=>{
+  const c=compute();
+  if(!c){alertBox('至少需要兩位跑友。');return}
+  if(!S.meet){$('#maptip').textContent='請先在地圖上點一個會合點。';$('#map').scrollIntoView({behavior:'smooth'});return}
+  if(!navigator.geolocation){$('#inviteMsg').textContent='這個瀏覽器不支援定位，無法開始。';return}
+  const me=c.rows.find(r=>r.i===S.who)||c.rows[0];
+  R={c,me,t0:Date.now(),paused:0,pauseAt:null,pts:[],dist:0,last:null,lastMsg:'',voice:$('#voice').checked,done:false,tired:false,cheered:{}};
+  $('#meBlob').className='blob c'+me.i;$('#meName').textContent=me.n;$('#target').textContent=me.tot.toFixed(1);
+  show('run');lockScreen();
+  if(!runMap&&L){runMap=L.map('runmap',{zoomControl:false,attributionControl:true});L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(runMap)}
+  if(runMap){runMap.eachLayer(l=>{if(!(l instanceof L.TileLayer))runMap.removeLayer(l)});L.marker(S.meet,{icon:starIcon()}).addTo(runMap);runLine=L.polyline([],{color:COL[me.i],weight:6}).addTo(runMap);runMe=null;runMap.setView(S.meet,15);setTimeout(()=>runMap.invalidateSize(),200)}
+  watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+  coach(true);R.h=setInterval(()=>{draw();coach(false)},1000);
+  say(`出發！今天你的目標是 ${me.tot.toFixed(1)} 公里，第 ${Math.round(c.T)} 分鐘在會合點見。`);
+});
+function alertBox(t){$('#inviteMsg').textContent=t}
+const elapsed=()=>R?((R.pauseAt||Date.now())-R.t0-R.paused)/60000:0;
+
+function onPos(p){
+  if(!R||R.done)return;
+  const {latitude:la,longitude:lo,accuracy:acc}=p.coords;
+  $('#gpsChip').textContent=acc<=25?'GPS 良好':acc<=50?'GPS 普通':'GPS 偏弱';
+  if(R.pauseAt||acc>50)return;
+  const pt=[la,lo];
+  if(R.last){const d=hav(R.last.pt,pt),dt=(p.timestamp-R.last.ts)/1000;if(d<0.004)return;if(dt>0&&d*1000/dt>9)return;R.dist+=d}
+  R.last={pt,ts:p.timestamp};R.pts.push(pt);
+  if(runLine)runLine.addLatLng(pt);
+  if(runMap){if(!runMe)runMe=L.marker(pt,{icon:dotIcon(COL[R.me.i])}).addTo(runMap);else runMe.setLatLng(pt);if(R.pts.length%5===1)runMap.fitBounds(L.latLngBounds([pt,S.meet]).pad(0.3))}
+  if(hav(pt,S.meet)<0.05&&R.dist>R.me.tot*0.6)finish(true);
+}
+function onErr(e){$('#gpsChip').textContent=e.code===1?'沒有定位權限':'抓不到 GPS';if(e.code===1)setCoach('需要定位權限才能記錄跑步：請在瀏覽器設定允許此網站使用位置，再重新開始。')}
+
+function planned(t){const {tog,tt}=R.c,me=R.me;return t<=tt?t/R.c.slow.p:Math.min(me.tot,tog+(t-tt)/me.p)}
+function draw(){
+  const t=elapsed(),left=R.c.T-t;
+  $('#cd').textContent=left>0?fmtT(left):'0:00';
+  $('#cdLabel').textContent=left>0?'後會合':'會合時間到';
+  $('#dist').textContent=R.dist.toFixed(2);
+  const recent=R.pts.length>3&&t>0.5?t/Math.max(R.dist,0.01):NaN;
+  $('#pace').textContent=R.dist>0.05?fmtP(recent):'--';
+  const f=Math.min(1,R.dist/R.me.tot),g=Math.min(1,planned(t)/R.me.tot);
+  const pos=x=>{const a=(180+180*x)*Math.PI/180;return [160+120*Math.sin(a),160-120*Math.cos(a)]};
+  const [x,y]=pos(f),[gx,gy]=pos(g);
+  $('#ring').innerHTML=`<circle cx="160" cy="160" r="150" fill="#fff"/><circle cx="160" cy="160" r="120" fill="none" stroke="#E6DED6" stroke-width="20"/><circle cx="160" cy="160" r="120" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-dasharray="6 7"/><path d="M160 22l6 13.5 14.5 1.2-11 9.6 3.4 14.2-12.9-7.6-12.9 7.6 3.4-14.2-11-9.6 14.5-1.2z" fill="#FFE59A" stroke="#1F1F1F" stroke-width="2" stroke-linejoin="round"/><circle cx="160" cy="280" r="6" fill="#1F1F1F"/><circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="17" fill="none" stroke="#1F1F1F" stroke-width="2" stroke-dasharray="4 4"/><g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><path d="M0-20c13-1 23 9 21 21S10 22-3 21-21 10-20-2-11-19 0-20z" fill="${COL[R.me.i]}" stroke="#1F1F1F" stroke-width="2"/><circle cx="-5" cy="0" r="2.6" fill="#1F1F1F"/><circle cx="6" cy="0" r="2.6" fill="#1F1F1F"/></g>`;
+}
+function setCoach(t,speak){$('#coach').textContent=t;if(speak&&t!==R.lastMsg){say(t);buzz([120,80,120])}R.lastMsg=t}
+function coach(force){
+  if(!R||R.done||R.pauseAt)return;
+  const t=elapsed();if(!force&&Math.round(t*60)%15!==0)return;
+  const c=R.c,me=R.me,left=c.T-t,rk=me.tot-R.dist;
+  const here=R.last?R.last.pt:S.start;const s=here?hav(here,S.meet):NaN;
+  const exp=planned(t),diff=R.dist-exp;
+  let m;
+  if(left<=0.5&&left>0)m='30 秒後見！準備會合。';
+  else if(left<=0)m=isFinite(s)?`會合時間到，會合點還有 ${(s*1000).toFixed(0)} 公尺，直接過去吧。`:'會合時間到，直接往會合點。';
+  else if(t<c.tt&&me.i!==c.slow.i)m=`前 ${c.tog.toFixed(1)} 公里大家一起跑，配合 ${c.slow.n} 的速度。`;
+  else if(isFinite(s)&&s>rk+0.15)m=`會合點還有 ${s.toFixed(1)} 公里，比你剩下的目標遠，直接往會合點跑，稍微加速。`;
+  else if(isFinite(s)&&rk>s*1.3+0.3)m=me.br>0?`你的支線時間：還要多跑 ${(rk-s).toFixed(1)} 公里再往會合點，先往外繞一段。`:`還有餘裕，可以多繞 ${(rk-s).toFixed(1)} 公里再過去。`;
+  else if(diff>0.15)m='你比計畫快，放慢一點，等等大家。';
+  else if(diff<-0.25)m='比計畫慢一點，別勉強。跑不動就按「我跑不動了」。';
+  else m=isFinite(s)?`節奏剛好。會合點還有 ${(s*1000).toFixed(0)} 公尺。`:'節奏剛好，繼續保持。';
+  setCoach(m,true);
+}
+$('#pause').addEventListener('click',()=>{if(!R)return;if(R.pauseAt){R.paused+=Date.now()-R.pauseAt;R.pauseAt=null;R.last=null;$('#pause').textContent='暫停';setCoach('繼續跑！',true)}else{R.pauseAt=Date.now();$('#pause').textContent='繼續';setCoach('已暫停，計時與距離先停下來。',false)}});
+$('#tired').addEventListener('click',()=>{
+  if(!R)return;R.tired=true;
+  const here=R.last?R.last.pt:S.start;
+  const link=here?`https://www.openstreetmap.org/?mlat=${here[0].toFixed(5)}&mlon=${here[1].toFixed(5)}#map=17/${here[0].toFixed(5)}/${here[1].toFixed(5)}`:'';
+  $('#tiredText').textContent=`我跑不動了，會合點改到我這裡好嗎？我在：${link||'（還沒抓到位置）'}`;
+  $('#tiredBox').classList.remove('hide');$('#tiredBox').scrollIntoView({behavior:'smooth'});
+  if(here){S.meet=here;save();if(runMap){runMap.eachLayer(l=>{if(l instanceof L.Marker&&l!==runMe)runMap.removeLayer(l)});L.marker(here,{icon:starIcon()}).addTo(runMap)}}
+  R.me={...R.me,tot:Math.max(R.dist,0.1)};$('#target').textContent=R.me.tot.toFixed(1);
+  setCoach('辛苦了！會合點改成你現在的位置，原地慢走伸展，等朋友過來。',true);
+});
+$('#copyTired').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#tiredText').textContent);$('#copyTired').firstChild.textContent='已複製 '}catch(e){}});
+$('#arrived').addEventListener('click',()=>finish(true));
+$('#stop').addEventListener('click',()=>finish(false));
+
+function finish(met){
+  if(!R||R.done)return;R.done=true;clearInterval(R.h);
+  if(watchId!==null)navigator.geolocation.clearWatch(watchId);watchId=null;
+  try{wake&&wake.release()}catch(e){}
+  const t=elapsed();buzz([200,100,200,100,400]);say(met?'會合成功！一起到了！':'跑步結束，辛苦了。');
+  const rec={d:new Date().toLocaleString('zh-TW',{hour12:false}),who:R.me.n,km:+R.dist.toFixed(2),min:+t.toFixed(1),met,pts:R.pts.filter((_,i)=>i%3===0).slice(0,400)};
+  const h=store.get('rr-hist',[]);h.unshift(rec);store.set('rr-hist',h.slice(0,30));
+  $('#done').querySelector('h2').textContent=met?'一起到了！':'今天先到這裡';
+  $('#doneSub').textContent=`${rec.who}・${rec.d}`;
+  $('#doneBig').innerHTML=`<div><b>${rec.km.toFixed(2)}</b><span>km</span></div><div><b>${fmtT(t)}</b><span>時間</span></div><div><b>${R.dist>0.05?fmtP(t/R.dist):'--'}</b><span>平均配速</span></div>`;
+  show('done');
+  setTimeout(()=>{if(!L)return;const dm=L.map('doneMap',{zoomControl:false});L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(dm);const pts=R.pts.length?R.pts:[S.meet];L.polyline(pts,{color:COL[R.me.i],weight:6}).addTo(dm);L.marker(S.meet,{icon:starIcon()}).addTo(dm);dm.fitBounds(L.latLngBounds(pts.concat([S.meet])).pad(0.2))},150);
+  window._rec=rec;
+}
+$('#share').addEventListener('click',async()=>{const r=window._rec;if(!r)return;const t=`我們跑跑去｜${r.who} 跑了 ${r.km} km，${r.met?'和大家準時會合！':'辛苦了！'}（${r.d}）`;try{await navigator.clipboard.writeText(t);$('#shareMsg').textContent='已複製，貼到限動或群組吧。'}catch(e){$('#shareMsg').textContent=t}});
+$('#back').addEventListener('click',()=>{location.reload()});
+
+function drawHist(){const h=store.get('rr-hist',[]);$('#histCard').classList.toggle('hide',!h.length);$('#hist').innerHTML=h.slice(0,8).map(r=>`<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span>${esc(r.d)}・${esc(r.who)}</span><span>${Number(r.km).toFixed(2)} km ${r.met?'★':''}</span></div>`).join('')}
+
+drawMem();drawPlan();initMap();drawHist();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "我們跑跑去",
+  "short_name": "跑跑去",
+  "description": "讓配速不同的好朋友也能一起跑",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F7F3EF",
+  "theme_color": "#F7F3EF",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
