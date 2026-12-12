@@ -15,7 +15,7 @@ const say = t => { if (!$('#voice').checked || !('speechSynthesis' in window)) r
 const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { } };
 
 /* ---------- 共享狀態 ---------- */
-const DEF = { mem: [{ n: '小快', p: 5.5, k: 5 }, { n: '小聊', p: 7, k: 4 }, { n: '小慢', p: 8, k: 3 }], start: null, meet: null, meetName: '', extra: [], ai: null, pick: 0, startAt: 0 };
+const DEF = { mem: [{ n: '小快', p: 5.5, k: 5 }, { n: '小聊', p: 7, k: 4 }, { n: '小慢', p: 8, k: 3 }], start: null, meet: null, meetName: '', startName: '', extra: [], ai: null, pick: 0, route: null, startAt: 0 };
 let S = { ...DEF, ...store.get('rr-plan', {}) };
 let fb = null, room = null, offset = 0, joinTs = Date.now();
 let runners = {};                 // 其他人的即時狀態
@@ -80,7 +80,8 @@ function compute() {
   if (ok.length < 2) return null;
   const slow = ok.reduce((a, b) => b.p > a.p ? b : a);
   const straight = S.start && S.meet ? hav(S.start, S.meet) : 0;
-  const D = Math.max(Math.min(...ok.map(m => m.k)), straight * 1.05);
+  const base = S.route && S.route.mainKm ? S.route.mainKm : straight * 1.05;
+  const D = Math.max(Math.min(...ok.map(m => m.k)), base);
   const tog = Math.min(1, D / 3), T = D * slow.p, tt = tog * slow.p;
   const rows = ok.map(m => {
     const main = D - tog;
@@ -109,15 +110,28 @@ function renderMem() {
 function renderPlan() {
   const c = compute();
   if (!c) { $('#plan').innerHTML = '<h2>路線計算</h2><p>至少需要兩位跑友的配速和距離。</p>'; return; }
-  const warn = c.straight && c.straight * 1.05 > Math.min(...S.mem.map(m => m.k)) ? `<p class="mut">會合點直線就有 ${c.straight.toFixed(1)} km，已把主線拉長到 ${c.D.toFixed(1)} km。</p>` : '';
+  const minK = Math.min(...S.mem.map(m => m.k));
+  const warn = S.route && S.route.mainKm > minK ? `<p class="mut">這條路線主線就有 ${S.route.mainKm.toFixed(1)} km，比最短的目標長，大家都會多跑一點。</p>`
+    : !S.route && c.straight && c.straight * 1.05 > minK ? `<p class="mut">會合點直線就有 ${c.straight.toFixed(1)} km，已把主線拉長到 ${c.D.toFixed(1)} km。</p>` : '';
   $('#plan').innerHTML = `<h2>第 ${Math.round(c.T)} 分鐘一起會合</h2><p class="mut">前 ${c.tog.toFixed(1)} km 大家配合 ${esc(c.slow.n)} 一起跑，之後各跑各的。</p>${warn}` +
     c.rows.map(r => { const a = c.tt / c.T * 100, b = (r.tot - c.tog) * r.p / c.T * 100; return `<div class="row"><span>${esc(r.n)}</span><div class="bar"><span style="width:${a}%;background:var(--y)"></span><span style="width:${Math.min(100 - a, b)}%;background:${COL[r.i]}"></span>${r.slack > 0.3 ? `<span style="width:${r.slack / c.T * 100}%;background:repeating-linear-gradient(90deg,${COL[r.i]} 0 4px,transparent 4px 8px)"></span>` : ''}</div><span>${r.tot.toFixed(1)} km</span></div>`; }).join('') +
     `<p class="mut">${c.rows.filter(r => r.br > 0).map(r => `${esc(r.n)} 多繞 ${r.br.toFixed(1)} km`).concat(c.rows.filter(r => r.slack > 0.3).map(r => `${esc(r.n)} 會早 ${Math.round(r.slack)} 分到，可以放慢`)).join('；') || '大家配速接近，全程一起跑。'}</p>`;
 }
 function renderOpts() {
   const o = S.ai && Array.isArray(S.ai.opts) ? S.ai.opts : [];
-  $('#opts').innerHTML = o.map((p, k) => `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${p.tips ? `<span class="mut">${Object.entries(p.tips).map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`).join('');
+  const c = compute();
+  const fastNames = c ? c.rows.filter(r => r.br > 0).map(r => r.n) : [];
+  $('#opts').innerHTML = o.map((p, k) => {
+    const route = p.mainKm ? `<span class="mut">大家：${(p.via && p.via.length ? '經 ' + p.via.map(esc).join('→') + '，' : '')}步行路線 ${Number(p.mainKm).toFixed(1)} km${p.real === false ? '（約略）' : ''}</span>` : '';
+    const loop = p.fastKm && p.loop && p.loop.length ? `<span class="mut">${fastNames.length ? esc(fastNames.join('、')) : '快的人'}：加繞 ${p.loop.map(esc).join('→')}，多 ${(p.fastKm - p.mainKm).toFixed(1)} km</span>` : '';
+    return `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${route}${loop}${p.tips && Object.keys(p.tips).length ? `<span class="mut">${Object.entries(p.tips).map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`;
+  }).join('');
 }
+function applyPick() {
+  const o = S.ai && S.ai.opts ? S.ai.opts[S.pick || 0] : null;
+  S.route = o && o.main && o.main.length > 1 ? { main: o.main, fast: o.fast || null, mainKm: o.mainKm, fastKm: o.fastKm || 0, via: o.via || [], loop: o.loop || [] } : null;
+}
+function resetRoute() { S.route = null; S.ai = null; S.pick = 0; }
 function renderAll(remote) {
   renderMem(); renderPlan(); renderOpts(); drawMarkers();
   if (document.activeElement !== $('#meetName')) $('#meetName').value = S.meetName || '';
@@ -129,11 +143,11 @@ $('#mems').addEventListener('click', e => { const d = e.target.dataset.del; if (
 $('#add').addEventListener('click', () => { if (S.mem.length >= 6) return; S.mem.push({ n: '跑友' + (S.mem.length + 1), p: 6.5, k: 4 }); savePlan(); renderMem(); renderPlan(); });
 $('#who').addEventListener('change', e => { who = +e.target.value; store.set(whoKey, who); });
 $('#meetName').addEventListener('input', e => { S.meetName = e.target.value; savePlan(); });
-$('#opts').addEventListener('click', e => { const b = e.target.closest('.opt'); if (!b) return; S.pick = +b.dataset.k; savePlan(); renderOpts(); });
+$('#opts').addEventListener('click', e => { const b = e.target.closest('.opt'); if (!b) return; S.pick = +b.dataset.k; applyPick(); savePlan(); renderAll(); fitRoute(); });
 
 /* ---------- 地圖 ---------- */
 const L = window.L;
-let map, startM, meetM, line;
+let map, startM, meetM, line, fastL, viaM = [];
 const tiles = m => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
 const starIcon = () => L.divIcon({ className: '', html: '<span class="star">★</span>', iconSize: [30, 30], iconAnchor: [15, 18] });
 const dotIcon = (c, label) => L.divIcon({ className: '', html: `<span class="blob" style="background:${c};border-radius:50%" title="${esc(label || '')}"></span>`, iconSize: [34, 32], iconAnchor: [17, 16] });
@@ -141,25 +155,102 @@ function initMap() {
   if (!L) { $('#maptip').textContent = '地圖載入失敗，請檢查網路後重新整理。'; return; }
   map = L.map('map').setView(S.start || S.meet || [22.627, 120.266], 15);
   tiles(map);
-  map.on('click', e => { S.meet = [e.latlng.lat, e.latlng.lng]; savePlan(); drawMarkers(); renderPlan(); });
+  map.on('click', async e => {
+    S.meet = [e.latlng.lat, e.latlng.lng]; resetRoute(); const autoName = !S.meetName || S.meetAuto;
+    savePlan(); renderAll();
+    if (autoName) { const n = await placeName(S.meet); if (n) { S.meetName = n; S.meetAuto = true; savePlan(); renderAll(); } }
+  });
   drawMarkers();
 }
 function drawMarkers() {
-  $('#geoInfo').textContent = S.start && S.meet ? `起點到會合點直線 ${hav(S.start, S.meet).toFixed(2)} km` : S.start ? '已設定起點，點地圖選會合點。' : '';
+  $('#geoInfo').textContent = S.route ? `步行路線 ${S.route.mainKm.toFixed(2)} km（黑線是大家一起跑，粉紅虛線是快的人的支線）` : S.start && S.meet ? `起點到會合點直線 ${hav(S.start, S.meet).toFixed(2)} km，按「請 AI 建議路線」會照真實道路畫路線。` : S.start ? '已設定起點，點地圖選會合點。' : '';
   if (!map) return;
-  [startM, meetM, line].forEach(x => x && map.removeLayer(x));
-  startM = meetM = line = null;
+  [startM, meetM, line, fastL, ...viaM].forEach(x => x && map.removeLayer(x));
+  startM = meetM = line = fastL = null; viaM = [];
+  if (S.route && S.route.fast) fastL = L.polyline(S.route.fast, { color: '#F07D97', weight: 5, dashArray: '2 9', lineCap: 'round' }).addTo(map);
+  if (S.route) line = L.polyline(S.route.main, { color: '#1F1F1F', weight: 5, opacity: 0.85 }).addTo(map);
+  else if (S.start && S.meet) line = L.polyline([S.start, S.meet], { color: '#1F1F1F', dashArray: '6 8', weight: 2 }).addTo(map);
   if (S.start) startM = L.marker(S.start, { icon: dotIcon('#1F1F1F') }).addTo(map).bindTooltip('起點');
   if (S.meet) meetM = L.marker(S.meet, { icon: starIcon() }).addTo(map).bindTooltip(S.meetName || '會合點');
-  if (S.start && S.meet) line = L.polyline([S.start, S.meet], { color: '#1F1F1F', dashArray: '6 8', weight: 2 }).addTo(map);
+}
+function fitRoute() {
+  if (!map) return;
+  const pts = S.route ? S.route.main.concat(S.route.fast || []) : [S.start, S.meet].filter(Boolean);
+  if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
 }
 $('#here').addEventListener('click', () => {
   if (!navigator.geolocation) { $('#geoInfo').textContent = '這個瀏覽器不支援定位。'; return; }
   $('#geoInfo').textContent = '取得位置中…';
-  navigator.geolocation.getCurrentPosition(p => { S.start = [p.coords.latitude, p.coords.longitude]; savePlan(); if (map) map.setView(S.start, 16); drawMarkers(); renderPlan(); },
-    err => { $('#geoInfo').textContent = err.code === 1 ? '沒有定位權限：請到瀏覽器設定允許此網站使用位置。' : '暫時抓不到位置，到空曠處再試一次。'; }, { enableHighAccuracy: true, timeout: 15000 });
+  navigator.geolocation.getCurrentPosition(async p => {
+    S.start = [p.coords.latitude, p.coords.longitude]; resetRoute(); savePlan(); if (map) map.setView(S.start, 16); renderAll();
+    const n = await placeName(S.start); if (n) { S.startName = n; savePlan(); }
+  }, err => { $('#geoInfo').textContent = err.code === 1 ? '沒有定位權限：請到瀏覽器設定允許此網站使用位置。' : '暫時抓不到位置，到空曠處再試一次。'; }, { enableHighAccuracy: true, timeout: 15000 });
 });
-$('#clearMeet').addEventListener('click', () => { S.meet = null; savePlan(); drawMarkers(); renderPlan(); });
+$('#clearMeet').addEventListener('click', () => { S.meet = null; if (S.meetAuto) { S.meetName = ''; S.meetAuto = false; } resetRoute(); savePlan(); renderAll(); });
+$('#meetName').addEventListener('input', () => { S.meetAuto = false; });
+
+/* ---------- 真實地點與步行路線（OpenStreetMap） ---------- */
+async function fetchT(u, o = {}, ms = 15000) { const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), ms); try { return await fetch(u, { ...o, signal: ctl.signal }); } finally { clearTimeout(to); } }
+async function placeName(ll) {
+  try {
+    const r = await fetchT(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=zh-TW&lat=${ll[0].toFixed(5)}&lon=${ll[1].toFixed(5)}`, {}, 8000);
+    const j = await r.json(), a = j.address || {};
+    return String(j.name || a.road || a.neighbourhood || a.suburb || '').slice(0, 30);
+  } catch (e) { return ''; }
+}
+const KINDS = [
+  ['natural', 'beach', '海灘'], ['natural', 'bay', '海灣'], ['natural', 'cape', '岬角'], ['man_made', 'pier', '碼頭/堤岸'], ['man_made', 'breakwater', '防波堤'], ['man_made', 'lighthouse', '燈塔'],
+  ['leisure', 'marina', '港口'], ['tourism', 'viewpoint', '觀景點'], ['tourism', 'attraction', '景點'], ['leisure', 'park', '公園'], ['leisure', 'garden', '花園'],
+  ['leisure', 'nature_reserve', '自然保留區'], ['leisure', 'track', '跑道'], ['leisure', 'stadium', '運動場'], ['natural', 'peak', '山'], ['natural', 'water', '湖/水域'],
+  ['waterway', 'river', '河'], ['waterway', 'canal', '運河'], ['amenity', 'university', '大學'], ['railway', 'station', '車站'], ['shop', 'convenience', '便利商店']
+];
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+let placeCache = { key: '', list: [] };
+async function nearby() {
+  const c = S.start && S.meet ? [(S.start[0] + S.meet[0]) / 2, (S.start[1] + S.meet[1]) / 2] : (S.start || S.meet);
+  if (!c) return [];
+  const maxK = Math.max(3, ...S.mem.map(m => m.k || 0));
+  const rad = Math.round(Math.min(4000, Math.max(1200, maxK * 450 + (S.start && S.meet ? hav(S.start, S.meet) * 500 : 0))));
+  const key = c.map(x => x.toFixed(3)).join(',') + '/' + rad;
+  if (placeCache.key === key && placeCache.list.length) return placeCache.list;
+  const by = {}; KINDS.forEach(([k, v]) => (by[k] = by[k] || []).push(v));
+  const q = `[out:json][timeout:20];(${Object.entries(by).map(([k, vs]) => `nwr(around:${rad},${c[0].toFixed(5)},${c[1].toFixed(5)})["${k}"~"^(${vs.join('|')})$"]["name"];`).join('')});out center tags 400;`;
+  let j = null;
+  for (const u of OVERPASS) {
+    try { const r = await fetchT(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 22000); if (r.ok) { j = await r.json(); break; } } catch (e) { }
+  }
+  if (!j) return [];
+  const from = S.start || c, seen = {};
+  for (const e of j.elements || []) {
+    const t = e.tags || {}, name = t['name:zh-Hant'] || t['name:zh-TW'] || t.name;
+    const lat = e.lat ?? (e.center && e.center.lat), lon = e.lon ?? (e.center && e.center.lon);
+    if (!name || lat == null) continue;
+    const kind = KINDS.find(([k, v]) => t[k] === v); if (!kind) continue;
+    const km = hav(from, [lat, lon]);
+    if (seen[name] && seen[name].km <= km) continue;
+    seen[name] = { name: String(name).slice(0, 30), type: kind[2], ll: [+lat.toFixed(5), +lon.toFixed(5)], km };
+  }
+  const all = Object.values(seen);
+  const shops = all.filter(p => p.type === '便利商店').sort((a, b) => a.km - b.km).slice(0, 5);
+  const list = all.filter(p => p.type !== '便利商店').sort((a, b) => a.km - b.km).slice(0, 40).concat(shops);
+  list.forEach((p, i) => { p.id = 'p' + (i + 1); });
+  placeCache = { key, list };
+  return list;
+}
+const thin = (a, n) => a.length <= n ? a : a.filter((_, i) => i % Math.ceil(a.length / n) === 0 || i === a.length - 1);
+async function walkRoute(pts) {
+  const s = pts.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5)).join(';');
+  try {
+    const r = await fetchT(`https://routing.openstreetmap.de/routed-foot/route/v1/driving/${s}?overview=full&geometries=geojson`, {}, 15000);
+    const j = await r.json();
+    if (j.code === 'Ok' && j.routes && j.routes[0]) {
+      const g = j.routes[0].geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)]);
+      return { line: thin(g, 220), km: j.routes[0].distance / 1000, real: true };
+    }
+  } catch (e) { }
+  let km = 0; for (let i = 1; i < pts.length; i++) km += hav(pts[i - 1], pts[i]) * 1.25;
+  return { line: pts.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]), km, real: false };
+}
 
 /* ---------- 邀請 ---------- */
 $('#invite').addEventListener('click', async () => {
@@ -189,22 +280,56 @@ $('#sendf').addEventListener('submit', async e => {
   $('#say').value = ''; chat(t, true);
   S.extra = [...(S.extra || []), t].slice(-8); savePlan();
   const box = chat('…'); const c = compute();
-  const r = c ? await ai('chat', { message: t, team: teamInfo(c), meetName: S.meetName, meetMin: Math.round(c.T), extra: S.extra }) : null;
-  box.textContent = r && r.text ? r.text : '收到，已加進需求。按「請 AI 建議路線怎麼走」更新建議。';
+  const places = S.start || S.meet ? await nearby() : [];
+  const r = c ? await ai('chat', { message: t, wishes: S.extra, start: S.startName || (S.start ? '起點' : '還沒設定'), meet: S.meetName || (S.meet ? '會合點' : '還沒設定'), team: teamInfo(c), meetMin: Math.round(c.T), places: places.map(p => ({ name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })) }) : null;
+  box.textContent = r && r.text ? r.text : '收到，已加進需求。';
+  if (S.start && S.meet) makePlan();
+  else chat('先在地圖上設定起點和會合點，我就能照你的需求畫出真的路線。');
 });
-$('#aiPlan').addEventListener('click', async () => {
-  const c = compute(); if (!c) return;
-  $('#aiPlan').disabled = true; $('#aiPlan').textContent = '想路線中…';
-  const r = await ai('plan', { team: teamInfo(c), meetName: S.meetName || '會合點', startToMeetKm: +c.straight.toFixed(2), meetMin: Math.round(c.T), extra: S.extra || [] });
-  let opts = r && Array.isArray(r.options) ? r.options.slice(0, 2) : null;
-  if (!opts) opts = [
-    { name: '外繞再回來', story: '主線直接往會合點；快的人先往反方向繞一段，再折返會合。', tips: {} },
-    { name: '繞圈加量', story: '主線一起跑；快的人在會合點附近多繞幾圈小圈，時間到再進來。', tips: {} }];
-  S.ai = { opts: opts.map(o => ({ name: String(o.name || '路線').slice(0, 20), story: String(o.story || '').slice(0, 120), tips: o.tips && typeof o.tips === 'object' ? o.tips : {} })), by: r ? 'ai' : 'rule' };
-  S.pick = 0; savePlan(); renderOpts();
-  $('#aiPlan').disabled = false; $('#aiPlan').textContent = '請 AI 建議路線怎麼走';
-  if (!r) chat(AI_URL ? 'AI 暫時沒回應，先給你兩個基本走法。' : '目前用內建規則，先給你兩個基本走法。');
-});
+let planning = false;
+async function makePlan() {
+  const c = compute(); if (!c || planning) return;
+  if (!S.start || !S.meet) { chat('先在地圖上設定起點（用我的位置）和會合點（點地圖），我才知道附近有什麼。'); return; }
+  planning = true; const btn = $('#aiPlan'); btn.disabled = true;
+  try {
+    btn.textContent = '找附近地點中…';
+    const places = await nearby();
+    btn.textContent = '想路線中…';
+    const r = await ai('plan', {
+      start: S.startName || '起點', meet: S.meetName || '會合點', meetKmFromStart: +c.straight.toFixed(2), wishes: S.extra || [],
+      team: teamInfo(c), sharedKm: +c.D.toFixed(1), meetMin: Math.round(c.T),
+      places: places.map(p => ({ id: p.id, name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) }))
+    });
+    let opts = r && Array.isArray(r.options) && r.options.length ? r.options.slice(0, 2) : null;
+    if (!opts) {
+      const scenic = places.find(p => p.type !== '便利商店' && p.km > 0.3);
+      opts = [{ name: '最短路線', story: '沿步行道路直接到會合點，快的人在會合點附近多繞幾圈。', via: [], loop: [] }];
+      if (scenic) opts.push({ name: '繞去' + scenic.name.slice(0, 6), story: `主線直接到會合點，快的人加繞「${scenic.name}」再回來。`, via: [], loop: [scenic.id] });
+    }
+    btn.textContent = '照真實道路畫路線…';
+    const byId = Object.fromEntries(places.map(p => [p.id, p]));
+    const built = [];
+    for (const o of opts) {
+      const via = (Array.isArray(o.via) ? o.via : []).map(id => byId[id]).filter(Boolean).slice(0, 3);
+      const loop = (Array.isArray(o.loop) ? o.loop : []).map(id => byId[id]).filter(Boolean).slice(0, 2);
+      const main = await walkRoute([S.start, ...via.map(p => p.ll), S.meet]);
+      const fast = loop.length ? await walkRoute([S.start, ...via.map(p => p.ll), ...loop.map(p => p.ll), S.meet]) : null;
+      built.push({
+        name: String(o.name || '路線').slice(0, 20), story: String(o.story || '').slice(0, 120), tips: o.tips && typeof o.tips === 'object' ? o.tips : {},
+        via: via.map(p => p.name), loop: loop.map(p => p.name), main: main.line, mainKm: +main.km.toFixed(2),
+        fast: fast ? fast.line : null, fastKm: fast ? +fast.km.toFixed(2) : 0, real: main.real
+      });
+    }
+    S.ai = { opts: built, by: r ? 'ai' : 'rule' }; S.pick = 0; applyPick(); savePlan(); renderAll(); fitRoute();
+    if (r && r.note) chat(String(r.note).slice(0, 160));
+    if (!r) chat(AI_URL ? 'AI 暫時沒回應，先照附近地點給你基本路線。' : '目前用內建規則，先照附近地點給你基本路線。');
+    if (!places.length) chat('附近地點暫時抓不到（地圖資料服務忙線），路線先只經過起點和會合點。');
+    if (built.length && built[0].real === false) chat('步行路線服務暫時連不上，路線先用直線估算。');
+  } finally {
+    planning = false; btn.disabled = false; btn.textContent = '請 AI 建議路線怎麼走';
+  }
+}
+$('#aiPlan').addEventListener('click', makePlan);
 
 /* ---------- 準備與出發 ---------- */
 let R = null, watchId = null, wake = null, runMap, runLine, runMe, runMeet, friendM = {};
@@ -260,9 +385,15 @@ function beginRun(at) {
   if (!runMap && L) { runMap = L.map('runmap', { zoomControl: false }); tiles(runMap); }
   if (runMap) {
     runMap.eachLayer(l => { if (!(l instanceof L.TileLayer)) runMap.removeLayer(l); });
+    if (S.route) {
+      L.polyline(S.route.main, { color: '#1F1F1F', weight: 4, opacity: 0.45 }).addTo(runMap);
+      if (S.route.fast && me.br > 0) L.polyline(S.route.fast, { color: '#F07D97', weight: 4, dashArray: '2 9', lineCap: 'round' }).addTo(runMap);
+    }
     runMeet = L.marker(S.meet, { icon: starIcon() }).addTo(runMap);
     runLine = L.polyline([], { color: COL[me.i], weight: 6 }).addTo(runMap); runMe = null; friendM = {};
-    runMap.setView(S.meet, 15); setTimeout(() => runMap.invalidateSize(), 200);
+    const rp = S.route ? S.route.main.concat(me.br > 0 && S.route.fast ? S.route.fast : []) : [S.meet];
+    if (rp.length > 1) runMap.fitBounds(L.latLngBounds(rp).pad(0.15)); else runMap.setView(S.meet, 15);
+    setTimeout(() => runMap.invalidateSize(), 200);
   }
   if (R.demo) buildDemoPath();
   if (fb && !R.demo) upload('running');
@@ -316,15 +447,17 @@ function buildDemoPath() {
   const half = Math.max(tot / 2, d / 2 + 0.01), h = Math.sqrt(half * half - (d / 2) ** 2);
   const mx = dx / 2 - dy / d * h, my = dy / 2 + dx / d * h;
   const mid = [s[0] + my / k, s[1] + mx / kx];
-  R.path = [s, mid, m]; R.legs = [hav(s, mid), hav(mid, m)]; R.demoDist = 0;
-  addPoint(s, 5, clock());
+  R.path = S.route ? (R.me.br > 0 && S.route.fast ? S.route.fast : S.route.main) : [s, mid, m];
+  R.legs = R.path.slice(1).map((p, i) => hav(R.path[i], p)); R.pathKm = R.legs.reduce((a, b) => a + b, 0) || 0.001; R.demoDist = 0;
+  addPoint(R.path[0], 5, clock());
 }
 function demoStep() {
-  const t = elapsed(), target = Math.min(R.legs[0] + R.legs[1], planned(R.c, R.me, t) * (0.97 + Math.random() * 0.06));
+  const t = elapsed(), target = Math.min(R.pathKm, planned(R.c, R.me, t) * (0.97 + Math.random() * 0.06));
   if (target <= R.demoDist) return;
   R.demoDist = target;
-  let d = target, a, b, f;
-  if (d <= R.legs[0]) { a = R.path[0]; b = R.path[1]; f = d / R.legs[0]; } else { a = R.path[1]; b = R.path[2]; f = Math.min(1, (d - R.legs[0]) / R.legs[1]); }
+  let d = target, i = 0;
+  while (i < R.legs.length - 1 && d > R.legs[i]) { d -= R.legs[i]; i++; }
+  const a = R.path[i], b = R.path[i + 1], f = R.legs[i] ? Math.min(1, d / R.legs[i]) : 1;
   const pt = [a[0] + (b[0] - a[0]) * f + (Math.random() - .5) * 0.00004, a[1] + (b[1] - a[1]) * f + (Math.random() - .5) * 0.00004];
   $('#gpsChip').textContent = '試跑模式・' + SPEED + ' 倍速';
   addPoint(pt, 5, clock());
@@ -400,7 +533,7 @@ function ruleCoach() {
 async function aiCoach(event) {
   const { t, left, rk, s, diff } = situation();
   const fs = friendState().map(f => ({ name: f.n, km: +(f.dist || 0).toFixed(2), targetKm: +f.tot.toFixed(1), status: f.status }));
-  const r = await ai('coach', { me: R.me.n, doneKm: +R.dist.toFixed(2), targetKm: +R.me.tot.toFixed(1), minutesLeft: +left.toFixed(1), elapsedMin: +t.toFixed(1), kmToMeetStraight: isFinite(s) ? +s.toFixed(2) : null, aheadKm: +diff.toFixed(2), meetName: S.meetName || '會合點', friends: fs, event: event || null });
+  const r = await ai('coach', { me: R.me.n, doneKm: +R.dist.toFixed(2), targetKm: +R.me.tot.toFixed(1), minutesLeft: +left.toFixed(1), elapsedMin: +t.toFixed(1), kmToMeetStraight: isFinite(s) ? +s.toFixed(2) : null, aheadKm: +diff.toFixed(2), meetName: S.meetName || '會合點', routeVia: S.route ? S.route.via : [], myLoop: S.route && R.me.br > 0 ? S.route.loop : [], friends: fs, event: event || null });
   if (!R || R.done || !r || !r.text) return;
   R.aiMsg = Date.now(); setCoach(String(r.text).slice(0, 120), 'AI 調度員', true);
 }
