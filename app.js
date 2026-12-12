@@ -1,0 +1,472 @@
+import { FIREBASE, AI_URL } from './config.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const COL = ['#FFB5C1', '#A9D3FF', '#B7E1D1', '#FFE59A', '#FFD3A8', '#D9C8FF'];
+const SPEED = 10;               // 試跑模式的時間倍速
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
+};
+const hav = (a, b) => { const R = 6371, t = x => x * Math.PI / 180, dl = t(b[0] - a[0]), dn = t(b[1] - a[1]); const h = Math.sin(dl / 2) ** 2 + Math.cos(t(a[0])) * Math.cos(t(b[0])) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+const fmtT = m => { m = Math.max(0, m); let mm = Math.floor(m), ss = Math.round((m - mm) * 60); if (ss === 60) { mm++; ss = 0; } return mm + ':' + String(ss).padStart(2, '0'); };
+const fmtP = p => isFinite(p) && p > 0 && p < 30 ? Math.floor(p) + "'" + String(Math.round((p % 1) * 60)).padStart(2, '0') + '"' : '--';
+const say = t => { if (!$('#voice').checked || !('speechSynthesis' in window)) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-TW'; u.rate = 1.05; speechSynthesis.speak(u); } catch (e) { } };
+const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { } };
+
+/* ---------- 共享狀態 ---------- */
+const DEF = { mem: [{ n: '小快', p: 5.5, k: 5 }, { n: '小聊', p: 7, k: 4 }, { n: '小慢', p: 8, k: 3 }], start: null, meet: null, meetName: '', extra: [], ai: null, pick: 0, startAt: 0 };
+let S = { ...DEF, ...store.get('rr-plan', {}) };
+let fb = null, room = null, offset = 0, joinTs = Date.now();
+let runners = {};                 // 其他人的即時狀態
+const now = () => Date.now() + offset;
+let whoKey = 'rr-who';
+let who = 0;
+
+/* ---------- Firebase ---------- */
+async function initFirebase() {
+  if (!FIREBASE) return null;
+  const base = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  const [app, dbm, authm] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-database.js'), import(base + 'firebase-auth.js')]);
+  const a = app.initializeApp(FIREBASE);
+  await authm.signInAnonymously(authm.getAuth(a));
+  return { db: dbm.getDatabase(a), ...dbm };
+}
+const R_ = p => fb.ref(fb.db, `rooms/${room}/${p}`);
+let pushTimer = null;
+function savePlan() {
+  store.set('rr-plan', S);
+  if (!fb) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => { const { startAt, ...rest } = S; fb.update(R_('plan'), rest).catch(() => { }); }, 350);
+}
+function sendEvent(e) { if (fb) fb.push(R_('events'), { ...e, ts: now() }).catch(() => { }); }
+
+async function joinRoom() {
+  try { fb = await initFirebase(); } catch (e) { fb = null; console.warn('Firebase 失敗', e); }
+  if (!fb) { fromHashPlan(); renderAll(); return; }
+  const m = location.hash.match(/^#r=([A-Za-z0-9]{4,12})$/);
+  room = m ? m[1] : Math.random().toString(36).slice(2, 8).toUpperCase();
+  if (!m) history.replaceState(null, '', '#r=' + room);
+  whoKey = 'rr-who-' + room;
+  who = store.get(whoKey, 0);
+  fb.onValue(fb.ref(fb.db, '.info/serverTimeOffset'), s => { offset = s.val() || 0; });
+  const snap = await fb.get(R_('plan'));
+  if (!snap.exists()) { const { startAt, ...rest } = S; await fb.set(R_('plan'), { ...rest, startAt: 0 }); }
+  fb.onValue(R_('plan'), s => {
+    const v = s.val(); if (!v) return;
+    const prevStart = S.startAt, prevMeet = JSON.stringify(S.meet);
+    S = { ...DEF, ...v, mem: v.mem || DEF.mem, extra: v.extra || [] };
+    store.set('rr-plan', S);
+    renderAll(true);
+    if (S.startAt && S.startAt !== prevStart) onStartAt();
+    if (R && JSON.stringify(S.meet) !== prevMeet) onMeetMoved();
+  });
+  fb.onValue(R_('runners'), s => { runners = s.val() || {}; renderLobby(); if (R) drawFriends(); });
+  fb.onChildAdded(R_('events'), s => { const e = s.val(); if (e && e.ts >= joinTs - 2000) onEvent(e); });
+  $('#roomCard').classList.remove('hide');
+  $('#roomId').textContent = room;
+  $('#modeTag').textContent = '多人同步';
+  $('#privacy').textContent = '跑步時你的位置會同步給同一房間的朋友，結束後即停止。';
+}
+function fromHashPlan() {
+  const h = location.hash.match(/^#p=(.+)$/); if (!h) return;
+  try { const j = JSON.parse(decodeURIComponent(escape(atob(h[1])))); if (Array.isArray(j.mem) && j.mem.length >= 2) S = { ...S, ...j }; } catch (e) { }
+}
+
+/* ---------- 路線計算 ---------- */
+function compute() {
+  const ok = S.mem.map((m, i) => ({ ...m, i })).filter(m => m.p > 0 && m.k > 0);
+  if (ok.length < 2) return null;
+  const slow = ok.reduce((a, b) => b.p > a.p ? b : a);
+  const straight = S.start && S.meet ? hav(S.start, S.meet) : 0;
+  const D = Math.max(Math.min(...ok.map(m => m.k)), straight * 1.05);
+  const tog = Math.min(1, D / 3), T = D * slow.p, tt = tog * slow.p;
+  const rows = ok.map(m => {
+    const main = D - tog;
+    let own = Math.min((T - tt) / m.p, Math.max(main, m.k - tog));
+    let br = Math.max(0, own - main); if (br < 0.3) br = 0;
+    own = main + br;
+    const arr = tt + own * m.p;
+    return { ...m, tot: tog + own, br, arr, slack: Math.max(0, T - arr) };
+  });
+  return { D, tog, T, tt, rows, slow, straight };
+}
+const planned = (c, r, t) => t <= c.tt ? t / c.slow.p : Math.min(r.tot, c.tog + (t - c.tt) / r.p);
+
+/* ---------- 設定畫面 ---------- */
+function renderMem() {
+  if (document.activeElement && $('#mems').contains(document.activeElement)) return;
+  $('#mems').innerHTML = S.mem.map((m, i) => `<div class="mem"><span class="blob c${i}" aria-hidden="true"></span>
+  <input aria-label="第 ${i + 1} 位名字" data-i="${i}" data-f="n" value="${esc(m.n)}">
+  <input aria-label="${esc(m.n)} 配速（分鐘每公里）" data-i="${i}" data-f="p" type="number" inputmode="decimal" step="0.1" min="3" max="12" value="${m.p}">
+  <input aria-label="${esc(m.n)} 最多公里" data-i="${i}" data-f="k" type="number" inputmode="decimal" step="0.5" min="1" max="42" value="${m.k}">
+  <button class="del" type="button" data-del="${i}" aria-label="移除 ${esc(m.n)}" ${S.mem.length <= 2 ? 'disabled' : ''}>×</button></div>`).join('');
+  $('#add').disabled = S.mem.length >= 6;
+  if (who >= S.mem.length) who = 0;
+  $('#who').innerHTML = S.mem.map((m, i) => `<option value="${i}" ${i === who ? 'selected' : ''}>${esc(m.n)}</option>`).join('');
+}
+function renderPlan() {
+  const c = compute();
+  if (!c) { $('#plan').innerHTML = '<h2>路線計算</h2><p>至少需要兩位跑友的配速和距離。</p>'; return; }
+  const warn = c.straight && c.straight * 1.05 > Math.min(...S.mem.map(m => m.k)) ? `<p class="mut">會合點直線就有 ${c.straight.toFixed(1)} km，已把主線拉長到 ${c.D.toFixed(1)} km。</p>` : '';
+  $('#plan').innerHTML = `<h2>第 ${Math.round(c.T)} 分鐘一起會合</h2><p class="mut">前 ${c.tog.toFixed(1)} km 大家配合 ${esc(c.slow.n)} 一起跑，之後各跑各的。</p>${warn}` +
+    c.rows.map(r => { const a = c.tt / c.T * 100, b = (r.tot - c.tog) * r.p / c.T * 100; return `<div class="row"><span>${esc(r.n)}</span><div class="bar"><span style="width:${a}%;background:var(--y)"></span><span style="width:${Math.min(100 - a, b)}%;background:${COL[r.i]}"></span>${r.slack > 0.3 ? `<span style="width:${r.slack / c.T * 100}%;background:repeating-linear-gradient(90deg,${COL[r.i]} 0 4px,transparent 4px 8px)"></span>` : ''}</div><span>${r.tot.toFixed(1)} km</span></div>`; }).join('') +
+    `<p class="mut">${c.rows.filter(r => r.br > 0).map(r => `${esc(r.n)} 多繞 ${r.br.toFixed(1)} km`).concat(c.rows.filter(r => r.slack > 0.3).map(r => `${esc(r.n)} 會早 ${Math.round(r.slack)} 分到，可以放慢`)).join('；') || '大家配速接近，全程一起跑。'}</p>`;
+}
+function renderOpts() {
+  const o = S.ai && Array.isArray(S.ai.opts) ? S.ai.opts : [];
+  $('#opts').innerHTML = o.map((p, k) => `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${p.tips ? `<span class="mut">${Object.entries(p.tips).map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`).join('');
+}
+function renderAll(remote) {
+  renderMem(); renderPlan(); renderOpts(); drawMarkers();
+  if (document.activeElement !== $('#meetName')) $('#meetName').value = S.meetName || '';
+}
+
+$('#mems').addEventListener('input', e => { const t = e.target, i = +t.dataset.i, f = t.dataset.f; if (!f) return; S.mem[i][f] = f === 'n' ? t.value : (parseFloat(t.value) || 0); savePlan(); renderPlan(); if (f === 'n') $('#who').options[i].textContent = t.value; });
+$('#mems').addEventListener('focusout', () => setTimeout(renderMem, 0));
+$('#mems').addEventListener('click', e => { const d = e.target.dataset.del; if (d === undefined || S.mem.length <= 2) return; S.mem.splice(+d, 1); savePlan(); renderMem(); renderPlan(); });
+$('#add').addEventListener('click', () => { if (S.mem.length >= 6) return; S.mem.push({ n: '跑友' + (S.mem.length + 1), p: 6.5, k: 4 }); savePlan(); renderMem(); renderPlan(); });
+$('#who').addEventListener('change', e => { who = +e.target.value; store.set(whoKey, who); });
+$('#meetName').addEventListener('input', e => { S.meetName = e.target.value; savePlan(); });
+$('#opts').addEventListener('click', e => { const b = e.target.closest('.opt'); if (!b) return; S.pick = +b.dataset.k; savePlan(); renderOpts(); });
+
+/* ---------- 地圖 ---------- */
+const L = window.L;
+let map, startM, meetM, line;
+const tiles = m => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+const starIcon = () => L.divIcon({ className: '', html: '<span class="star">★</span>', iconSize: [30, 30], iconAnchor: [15, 18] });
+const dotIcon = (c, label) => L.divIcon({ className: '', html: `<span class="blob" style="background:${c};border-radius:50%" title="${esc(label || '')}"></span>`, iconSize: [34, 32], iconAnchor: [17, 16] });
+function initMap() {
+  if (!L) { $('#maptip').textContent = '地圖載入失敗，請檢查網路後重新整理。'; return; }
+  map = L.map('map').setView(S.start || S.meet || [22.627, 120.266], 15);
+  tiles(map);
+  map.on('click', e => { S.meet = [e.latlng.lat, e.latlng.lng]; savePlan(); drawMarkers(); renderPlan(); });
+  drawMarkers();
+}
+function drawMarkers() {
+  $('#geoInfo').textContent = S.start && S.meet ? `起點到會合點直線 ${hav(S.start, S.meet).toFixed(2)} km` : S.start ? '已設定起點，點地圖選會合點。' : '';
+  if (!map) return;
+  [startM, meetM, line].forEach(x => x && map.removeLayer(x));
+  startM = meetM = line = null;
+  if (S.start) startM = L.marker(S.start, { icon: dotIcon('#1F1F1F') }).addTo(map).bindTooltip('起點');
+  if (S.meet) meetM = L.marker(S.meet, { icon: starIcon() }).addTo(map).bindTooltip(S.meetName || '會合點');
+  if (S.start && S.meet) line = L.polyline([S.start, S.meet], { color: '#1F1F1F', dashArray: '6 8', weight: 2 }).addTo(map);
+}
+$('#here').addEventListener('click', () => {
+  if (!navigator.geolocation) { $('#geoInfo').textContent = '這個瀏覽器不支援定位。'; return; }
+  $('#geoInfo').textContent = '取得位置中…';
+  navigator.geolocation.getCurrentPosition(p => { S.start = [p.coords.latitude, p.coords.longitude]; savePlan(); if (map) map.setView(S.start, 16); drawMarkers(); renderPlan(); },
+    err => { $('#geoInfo').textContent = err.code === 1 ? '沒有定位權限：請到瀏覽器設定允許此網站使用位置。' : '暫時抓不到位置，到空曠處再試一次。'; }, { enableHighAccuracy: true, timeout: 15000 });
+});
+$('#clearMeet').addEventListener('click', () => { S.meet = null; savePlan(); drawMarkers(); renderPlan(); });
+
+/* ---------- 邀請 ---------- */
+$('#invite').addEventListener('click', async () => {
+  const url = location.href.split('#')[0] + '#r=' + room;
+  try { await navigator.clipboard.writeText('一起跑跑去！點連結進房間、選你自己：' + url); $('#inviteMsg').textContent = '已複製，貼到群組吧。'; }
+  catch (e) { $('#inviteMsg').textContent = url; }
+});
+
+/* ---------- AI ---------- */
+async function ai(task, data) {
+  if (!AI_URL) return null;
+  try {
+    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
+    const r = await fetch(AI_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task, data }), signal: ctl.signal });
+    clearTimeout(to);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) { return null; }
+}
+const teamInfo = c => c.rows.map(r => ({ name: r.n, pace: r.p, km: +r.tot.toFixed(1), branchKm: +r.br.toFixed(1), earlyMin: Math.round(r.slack) }));
+function chat(t, me) { const d = document.createElement('p'); d.className = 'msg' + (me ? ' me' : ''); d.textContent = t; $('#chat').append(d); $('#chat').scrollTop = 1e6; return d; }
+chat(AI_URL ? '嗨！跟我說說今天想怎麼跑，我會把需求加進路線建議。' : '嗨！目前用內建規則調度。設定好 AI 網址後，我就能用 AI 回答。');
+if (AI_URL) $('#aiTag').textContent = 'AI 已連線';
+
+$('#sendf').addEventListener('submit', async e => {
+  e.preventDefault(); const t = $('#say').value.trim(); if (!t) return;
+  $('#say').value = ''; chat(t, true);
+  S.extra = [...(S.extra || []), t].slice(-8); savePlan();
+  const box = chat('…'); const c = compute();
+  const r = c ? await ai('chat', { message: t, team: teamInfo(c), meetName: S.meetName, meetMin: Math.round(c.T), extra: S.extra }) : null;
+  box.textContent = r && r.text ? r.text : '收到，已加進需求。按「請 AI 建議路線怎麼走」更新建議。';
+});
+$('#aiPlan').addEventListener('click', async () => {
+  const c = compute(); if (!c) return;
+  $('#aiPlan').disabled = true; $('#aiPlan').textContent = '想路線中…';
+  const r = await ai('plan', { team: teamInfo(c), meetName: S.meetName || '會合點', startToMeetKm: +c.straight.toFixed(2), meetMin: Math.round(c.T), extra: S.extra || [] });
+  let opts = r && Array.isArray(r.options) ? r.options.slice(0, 2) : null;
+  if (!opts) opts = [
+    { name: '外繞再回來', story: '主線直接往會合點；快的人先往反方向繞一段，再折返會合。', tips: {} },
+    { name: '繞圈加量', story: '主線一起跑；快的人在會合點附近多繞幾圈小圈，時間到再進來。', tips: {} }];
+  S.ai = { opts: opts.map(o => ({ name: String(o.name || '路線').slice(0, 20), story: String(o.story || '').slice(0, 120), tips: o.tips && typeof o.tips === 'object' ? o.tips : {} })), by: r ? 'ai' : 'rule' };
+  S.pick = 0; savePlan(); renderOpts();
+  $('#aiPlan').disabled = false; $('#aiPlan').textContent = '請 AI 建議路線怎麼走';
+  if (!r) chat(AI_URL ? 'AI 暫時沒回應，先給你兩個基本走法。' : '目前用內建規則，先給你兩個基本走法。');
+});
+
+/* ---------- 準備與出發 ---------- */
+let R = null, watchId = null, wake = null, runMap, runLine, runMe, runMeet, friendM = {};
+async function lockScreen() { try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch (e) { } }
+document.addEventListener('visibilitychange', () => { if (R && !R.done && document.visibilityState === 'visible') lockScreen(); });
+function show(id) { ['setup', 'lobby', 'run', 'done'].forEach(x => $('#' + x).classList.toggle('hide', x !== id)); window.scrollTo(0, 0); }
+
+$('#start').addEventListener('click', () => {
+  const c = compute();
+  if (!c) { $('#startMsg').textContent = '至少需要兩位跑友。'; return; }
+  const demo = $('#demo').checked;
+  if (!S.meet && !demo) { $('#maptip').textContent = '請先在地圖上點一個會合點。'; $('#map').scrollIntoView({ behavior: 'smooth' }); return; }
+  if (!S.meet) { S.meet = S.start ? [S.start[0] + 0.012, S.start[1] - 0.006] : [22.6255, 120.2655]; }
+  if (!S.start && demo) S.start = [S.meet[0] - 0.012, S.meet[1] + 0.006];
+  if (!demo && !navigator.geolocation) { $('#startMsg').textContent = '這個瀏覽器不支援定位，無法開始。'; return; }
+  const me = c.rows.find(r => r.i === who) || c.rows[0];
+  R = { c, me, demo, startAt: 0, paused: 0, pauseAt: null, pts: [], dist: 0, last: null, lastMsg: '', done: false, lastAI: 0, lastUp: 0, lastRule: 0, aiMsg: null, gapNoted: false };
+  lockScreen(); say('準備好了');
+  if (!demo) watchId = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+  if (fb && !demo) {
+    fb.set(R_('runners/' + me.i), { n: me.n, status: 'ready', dist: 0, ts: now() }).catch(() => { });
+    show('lobby'); renderLobby();
+    if (S.startAt && now() < S.startAt + c.T * 60000) onStartAt();   // 晚到的人直接加入
+  } else beginRun(now());
+});
+function renderLobby() {
+  if ($('#lobby').classList.contains('hide')) return;
+  $('#lob').innerHTML = S.mem.map((m, i) => { const r = runners[i]; const ok = r && (r.status === 'ready' || r.status === 'running'); return `<div><span class="blob c${i}"></span><b>${esc(m.n)}</b><span>${ok ? '準備好了 ✓' : '還沒準備'}</span></div>`; }).join('');
+}
+$('#go').addEventListener('click', () => { if (!fb) return; fb.update(R_('plan'), { startAt: now() + 5000 }).catch(() => { }); });
+$('#leave').addEventListener('click', () => { stopWatch(); R = null; show('setup'); });
+let countTimer = null;
+function onStartAt() {
+  if (!R || R.startAt) return;
+  const at = S.startAt; if (!at || now() > at + R.c.T * 60000) return;
+  clearInterval(countTimer);
+  $('#count').classList.remove('hide'); $('#go').disabled = true;
+  const step = () => { const s = Math.ceil((at - now()) / 1000); if (s > 0) { $('#count').textContent = s; } else { clearInterval(countTimer); $('#count').classList.add('hide'); $('#go').disabled = false; beginRun(at); } };
+  step(); countTimer = setInterval(step, 250);
+}
+
+/* ---------- 跑步 ---------- */
+function clock() { return R.demo ? R.startAt + (Date.now() - R.realStart) * SPEED : now(); }
+const elapsed = () => R && R.startAt ? Math.max(0, ((R.pauseAt || clock()) - R.startAt - R.paused) / 60000) : 0;
+
+function beginRun(at) {
+  if (!R) return;
+  R.startAt = at; R.realStart = Date.now();
+  const me = R.me;
+  $('#meBlob').className = 'blob c' + me.i; $('#meName').textContent = me.n; $('#target').textContent = me.tot.toFixed(1);
+  $('#gpsChip').textContent = R.demo ? '試跑模式' : '定位中…';
+  show('run');
+  if (!runMap && L) { runMap = L.map('runmap', { zoomControl: false }); tiles(runMap); }
+  if (runMap) {
+    runMap.eachLayer(l => { if (!(l instanceof L.TileLayer)) runMap.removeLayer(l); });
+    runMeet = L.marker(S.meet, { icon: starIcon() }).addTo(runMap);
+    runLine = L.polyline([], { color: COL[me.i], weight: 6 }).addTo(runMap); runMe = null; friendM = {};
+    runMap.setView(S.meet, 15); setTimeout(() => runMap.invalidateSize(), 200);
+  }
+  if (R.demo) buildDemoPath();
+  if (fb && !R.demo) upload('running');
+  drawFriends();
+  R.h = setInterval(loop, 1000); loop();
+  setCoach(`出發！今天你的目標是 ${me.tot.toFixed(1)} 公里，第 ${Math.round(R.c.T)} 分鐘在${S.meetName || '會合點'}見。`, '調度員', true);
+}
+function loop() {
+  if (!R || R.done) return;
+  if (R.demo && !R.pauseAt) demoStep();
+  draw();
+  const t = elapsed();
+  if (!R.pauseAt && t - R.lastRule >= 0.25 * (R.demo ? SPEED : 1)) { R.lastRule = t; ruleCoach(); }
+  if (AI_URL && !R.pauseAt && Date.now() - R.lastAI > 90000) { R.lastAI = Date.now(); aiCoach(); }
+  if (fb && !R.demo && Date.now() - R.lastUp > 5000) upload('running');
+  if (!R.demo && R.c.T - t < -10) finish(false);
+}
+function upload(status) {
+  if (!fb || R.demo) return; R.lastUp = Date.now();
+  const p = R.last ? R.last.pt : null;
+  fb.set(R_('runners/' + R.me.i), { n: R.me.n, status, dist: +R.dist.toFixed(3), lat: p ? +p[0].toFixed(6) : null, lng: p ? +p[1].toFixed(6) : null, ts: now() }).catch(() => { });
+}
+function onPos(p) {
+  if (!R || R.done) return;
+  const { latitude: la, longitude: lo, accuracy: acc } = p.coords;
+  $('#gpsChip').textContent = acc <= 25 ? 'GPS 良好' : acc <= 50 ? 'GPS 普通' : 'GPS 偏弱';
+  addPoint([la, lo], acc, p.timestamp);
+}
+function addPoint(pt, acc, ts) {
+  if (!R.startAt || R.pauseAt || acc > 50) { if (!R.startAt) R.last = { pt, ts }; return; }
+  if (R.last && R.pts.length) {
+    const d = hav(R.last.pt, pt), dt = (ts - R.last.ts) / 1000;
+    if (d < 0.004) return;
+    if (dt > 0 && d * 1000 / dt > 9) return;
+    if (dt > 20 && !R.demo && !R.gapNoted) { R.gapNoted = true; setCoach(`剛剛有 ${Math.round(dt / 60) || 1} 分鐘沒收到定位（可能是螢幕鎖定），已用直線補上 ${(d).toFixed(2)} 公里。`, '調度員', false); }
+    R.dist += d;
+  }
+  R.last = { pt, ts }; R.pts.push(pt);
+  if (runLine) runLine.addLatLng(pt);
+  if (runMap) { if (!runMe) runMe = L.marker(pt, { icon: dotIcon(COL[R.me.i]) }).addTo(runMap); else runMe.setLatLng(pt); if (R.pts.length % 6 === 1) runMap.fitBounds(L.latLngBounds([pt, S.meet]).pad(0.3)); }
+  if (hav(pt, S.meet) < 0.05 && R.dist > R.me.tot * 0.6) finish(true);
+}
+function onErr(e) { $('#gpsChip').textContent = e.code === 1 ? '沒有定位權限' : '抓不到 GPS'; if (e.code === 1) setCoach('需要定位權限才能記錄跑步：請在瀏覽器設定允許此網站使用位置，再重新開始。', '系統', false); }
+function stopWatch() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; }
+
+/* 試跑模式：沿「起點 → 外繞點 → 會合點」產生假 GPS */
+function buildDemoPath() {
+  const s = S.start, m = S.meet, tot = R.me.tot;
+  const k = 111.32, kx = 111.32 * Math.cos(s[0] * Math.PI / 180);
+  const dx = (m[1] - s[1]) * kx, dy = (m[0] - s[0]) * k, d = Math.hypot(dx, dy) || 0.001;
+  const half = Math.max(tot / 2, d / 2 + 0.01), h = Math.sqrt(half * half - (d / 2) ** 2);
+  const mx = dx / 2 - dy / d * h, my = dy / 2 + dx / d * h;
+  const mid = [s[0] + my / k, s[1] + mx / kx];
+  R.path = [s, mid, m]; R.legs = [hav(s, mid), hav(mid, m)]; R.demoDist = 0;
+  addPoint(s, 5, clock());
+}
+function demoStep() {
+  const t = elapsed(), target = Math.min(R.legs[0] + R.legs[1], planned(R.c, R.me, t) * (0.97 + Math.random() * 0.06));
+  if (target <= R.demoDist) return;
+  R.demoDist = target;
+  let d = target, a, b, f;
+  if (d <= R.legs[0]) { a = R.path[0]; b = R.path[1]; f = d / R.legs[0]; } else { a = R.path[1]; b = R.path[2]; f = Math.min(1, (d - R.legs[0]) / R.legs[1]); }
+  const pt = [a[0] + (b[0] - a[0]) * f + (Math.random() - .5) * 0.00004, a[1] + (b[1] - a[1]) * f + (Math.random() - .5) * 0.00004];
+  $('#gpsChip').textContent = '試跑模式・' + SPEED + ' 倍速';
+  addPoint(pt, 5, clock());
+}
+
+/* 每位跑者的位置：多人模式用 Firebase，否則用計畫模擬朋友 */
+function friendState() {
+  const t = elapsed(), out = [];
+  R.c.rows.forEach(r => {
+    if (r.i === R.me.i) return;
+    const live = runners[r.i];
+    if (fb && !R.demo && live && live.status !== 'ready') out.push({ ...r, dist: live.dist || 0, lat: live.lat, lng: live.lng, status: live.status, live: true });
+    else if (!fb || R.demo) out.push({ ...r, dist: planned(R.c, r, t), status: t >= r.arr ? 'arrived' : 'running', live: false });
+    else out.push({ ...r, dist: 0, status: live ? live.status : 'absent', live: true });
+  });
+  return out;
+}
+function drawFriends() {
+  if (!R) return;
+  const fs = friendState();
+  $('#friends').innerHTML = fs.map(f => `<button class="friend" type="button" data-cheer="${f.i}" aria-label="幫 ${esc(f.n)} 加油"><span class="blob c${f.i}"></span>${esc(f.n)}・${f.status === 'arrived' ? '已到' : f.status === 'absent' ? '未加入' : (f.dist || 0).toFixed(1) + ' km'}</button>`).join('');
+  if (runMap) fs.forEach(f => {
+    if (!f.live || f.lat == null) return;
+    const ll = [f.lat, f.lng];
+    if (!friendM[f.i]) friendM[f.i] = L.marker(ll, { icon: dotIcon(COL[f.i], f.n) }).addTo(runMap).bindTooltip(f.n); else friendM[f.i].setLatLng(ll);
+  });
+}
+$('#friends').addEventListener('click', e => {
+  const b = e.target.closest('[data-cheer]'); if (!b || !R) return;
+  const j = +b.dataset.cheer, n = S.mem[j] ? S.mem[j].n : '';
+  sendEvent({ type: 'cheer', from: R.me.i, fromName: R.me.n, to: j });
+  setCoach(fb && !R.demo ? `已幫 ${n} 加油，他的手機會震動。` : `已幫 ${n} 加油！（多人模式時他的手機會震動）`, '你', false);
+  buzz(60);
+});
+
+function draw() {
+  const t = elapsed(), left = R.c.T - t;
+  $('#cd').textContent = left > 0 ? fmtT(left) : '0:00';
+  $('#cdLabel').textContent = left > 0 ? '後會合' : '會合時間到';
+  $('#dist').textContent = R.dist.toFixed(2);
+  $('#pace').textContent = R.dist > 0.05 ? fmtP(t / R.dist) : '--';
+  const pos = x => { const a = (180 + 180 * Math.min(1, x)) * Math.PI / 180; return [160 + 120 * Math.sin(a), 160 - 120 * Math.cos(a)]; };
+  const blob = (x, y, c, big) => `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${big ? 1 : .78})"><path d="M0-20c13-1 23 9 21 21S10 22-3 21-21 10-20-2-11-19 0-20z" fill="${c}" stroke="#1F1F1F" stroke-width="2"/><circle cx="-5" cy="0" r="2.6" fill="#1F1F1F"/><circle cx="6" cy="0" r="2.6" fill="#1F1F1F"/></g>`;
+  const [gx, gy] = pos(planned(R.c, R.me, t) / R.me.tot), [x, y] = pos(R.dist / R.me.tot);
+  const fr = friendState().map(f => { const [fx, fy] = pos((f.dist || 0) / f.tot); return blob(fx, fy, COL[f.i], false); }).join('');
+  $('#ring').innerHTML = `<circle cx="160" cy="160" r="150" fill="#fff"/><circle cx="160" cy="160" r="120" fill="none" stroke="#E6DED6" stroke-width="20"/><circle cx="160" cy="160" r="120" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-dasharray="6 7"/><path d="M160 22l6 13.5 14.5 1.2-11 9.6 3.4 14.2-12.9-7.6-12.9 7.6 3.4-14.2-11-9.6 14.5-1.2z" fill="#FFE59A" stroke="#1F1F1F" stroke-width="2" stroke-linejoin="round"/><circle cx="160" cy="280" r="6" fill="#1F1F1F"/><circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="17" fill="none" stroke="#1F1F1F" stroke-width="2" stroke-dasharray="4 4"/>${fr}${blob(x, y, COL[R.me.i], true)}`;
+  drawFriends();
+}
+function setCoach(t, src, speak) {
+  $('#coach').textContent = t; $('#coachSrc').textContent = src || '調度員';
+  if (speak && t !== R.lastMsg) { say(t); buzz([120, 80, 120]); }
+  R.lastMsg = t;
+}
+function situation() {
+  const t = elapsed(), c = R.c, me = R.me, here = R.last ? R.last.pt : S.start;
+  const s = here && S.meet ? hav(here, S.meet) : NaN;
+  return { t, left: c.T - t, rk: me.tot - R.dist, s, diff: R.dist - planned(c, me, t) };
+}
+function ruleCoach() {
+  if (R.aiMsg && Date.now() - R.aiMsg < 40000) return;    // AI 剛說過話，先不要蓋掉
+  const { t, left, rk, s, diff } = situation(), c = R.c, me = R.me;
+  let m;
+  if (left <= 0.5 && left > 0) m = '30 秒後見！準備會合。';
+  else if (left <= 0) m = isFinite(s) ? `會合時間到，會合點還有 ${(s * 1000).toFixed(0)} 公尺，直接過去吧。` : '會合時間到，直接往會合點。';
+  else if (t < c.tt && me.i !== c.slow.i) m = `前 ${c.tog.toFixed(1)} 公里大家一起跑，配合 ${c.slow.n} 的速度。`;
+  else if (isFinite(s) && s > rk + 0.15) m = `會合點還有 ${s.toFixed(1)} 公里，比你剩下的目標遠，直接往會合點跑。`;
+  else if (isFinite(s) && rk > s * 1.3 + 0.3) m = `還要多跑 ${(rk - s).toFixed(1)} 公里再往會合點，先往外繞一段。`;
+  else if (diff > 0.15) m = '你比計畫快，放慢一點，等等大家。';
+  else if (diff < -0.25) m = '比計畫慢一點，別勉強。跑不動就按「我跑不動了」。';
+  else m = isFinite(s) ? `節奏剛好。會合點還有 ${(s * 1000).toFixed(0)} 公尺。` : '節奏剛好，繼續保持。';
+  setCoach(m, '調度員（規則）', true);
+}
+async function aiCoach(event) {
+  const { t, left, rk, s, diff } = situation();
+  const fs = friendState().map(f => ({ name: f.n, km: +(f.dist || 0).toFixed(2), targetKm: +f.tot.toFixed(1), status: f.status }));
+  const r = await ai('coach', { me: R.me.n, doneKm: +R.dist.toFixed(2), targetKm: +R.me.tot.toFixed(1), minutesLeft: +left.toFixed(1), elapsedMin: +t.toFixed(1), kmToMeetStraight: isFinite(s) ? +s.toFixed(2) : null, aheadKm: +diff.toFixed(2), meetName: S.meetName || '會合點', friends: fs, event: event || null });
+  if (!R || R.done || !r || !r.text) return;
+  R.aiMsg = Date.now(); setCoach(String(r.text).slice(0, 120), 'AI 調度員', true);
+}
+
+/* 事件：加油、跑不動、到了 */
+function onEvent(e) {
+  if (!R || R.done) return;
+  const myI = R.me.i;
+  if (e.type === 'cheer' && e.to === myI && e.from !== myI) { buzz([80, 60, 80, 60, 200]); setCoach(`${e.fromName} 幫你加油！`, '朋友', true); }
+  if (e.type === 'tired' && e.from !== myI) { setCoach(`${e.fromName} 跑不動了，會合點改到他那裡，直接過去找他。`, '調度員', true); if (AI_URL) aiCoach(`${e.fromName} 跑不動了，會合點改到他的位置`); }
+  if (e.type === 'arrived' && e.from !== myI) setCoach(`${e.fromName} 已經到會合點了！`, '朋友', true);
+}
+function onMeetMoved() { if (runMeet && S.meet) runMeet.setLatLng(S.meet); }
+
+$('#pause').addEventListener('click', () => {
+  if (!R || !R.startAt) return;
+  if (R.pauseAt) { R.paused += clock() - R.pauseAt; R.pauseAt = null; R.last = null; $('#pause').textContent = '暫停'; setCoach('繼續跑！', '調度員', true); }
+  else { R.pauseAt = clock(); $('#pause').textContent = '繼續'; setCoach('已暫停，計時與距離先停下來。', '調度員', false); }
+});
+$('#tired').addEventListener('click', () => {
+  if (!R || !R.startAt) return;
+  const here = R.last ? R.last.pt : S.start;
+  const link = here ? `https://www.openstreetmap.org/?mlat=${here[0].toFixed(5)}&mlon=${here[1].toFixed(5)}#map=17/${here[0].toFixed(5)}/${here[1].toFixed(5)}` : '';
+  $('#tiredText').textContent = `我跑不動了，會合點改到我這裡好嗎？我在：${link || '（還沒抓到位置）'}`;
+  $('#tiredInfo').textContent = fb && !R.demo ? '會合點已改成你現在的位置，朋友的手機已同步收到。也可以把下面的訊息傳到群組。' : '會合點已改成你現在的位置。單人模式不會同步，請把下面的訊息傳到群組。';
+  $('#tiredBox').classList.remove('hide'); $('#tiredBox').scrollIntoView({ behavior: 'smooth' });
+  if (here) { S.meet = here; savePlan(); onMeetMoved(); }
+  sendEvent({ type: 'tired', from: R.me.i, fromName: R.me.n });
+  R.me = { ...R.me, tot: Math.max(R.dist, 0.1) }; $('#target').textContent = R.me.tot.toFixed(1);
+  if (fb && !R.demo) upload('tired');
+  setCoach('辛苦了！會合點改成你現在的位置，原地慢走伸展，等朋友過來。', '調度員', true);
+  if (AI_URL) aiCoach('我跑不動了，會合點已改到我身邊');
+});
+$('#copyTired').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#tiredText').textContent); $('#copyTired').firstChild.textContent = '已複製 '; } catch (e) { } });
+$('#arrived').addEventListener('click', () => finish(true));
+$('#stop').addEventListener('click', () => finish(false));
+
+function finish(met) {
+  if (!R || R.done) return; R.done = true; clearInterval(R.h); stopWatch();
+  try { wake && wake.release(); } catch (e) { }
+  const t = elapsed(); buzz([200, 100, 200, 100, 400]); say(met ? '會合成功！一起到了！' : '跑步結束，辛苦了。');
+  if (fb && !R.demo) { upload(met ? 'arrived' : 'stopped'); if (met) sendEvent({ type: 'arrived', from: R.me.i, fromName: R.me.n }); }
+  const rec = { d: new Date().toLocaleString('zh-TW', { hour12: false }), who: R.me.n, km: +R.dist.toFixed(2), min: +t.toFixed(1), met, demo: R.demo };
+  const h = store.get('rr-hist', []); h.unshift(rec); store.set('rr-hist', h.slice(0, 30));
+  $('#doneTitle').textContent = met ? '一起到了！' : '今天先到這裡';
+  $('#doneSub').textContent = `${rec.who}・${rec.d}${R.demo ? '・試跑' : ''}`;
+  $('#doneBig').innerHTML = `<div><b>${rec.km.toFixed(2)}</b><span>km</span></div><div><b>${fmtT(t)}</b><span>時間</span></div><div><b>${R.dist > 0.05 ? fmtP(t / R.dist) : '--'}</b><span>平均配速</span></div>`;
+  $('#doneAll').innerHTML = friendState().map(f => `<div class="row" style="grid-template-columns:34px minmax(0,1fr) auto"><span class="blob c${f.i}"></span><span>${esc(f.n)}</span><span>${(f.dist || 0).toFixed(2)} km${f.status === 'arrived' ? '・已到' : ''}</span></div>`).join('');
+  show('done');
+  window._rec = rec;
+  setTimeout(() => {
+    if (!L) return;
+    const dm = L.map('doneMap', { zoomControl: false }); tiles(dm);
+    const pts = R.pts.length ? R.pts : [S.meet];
+    L.polyline(pts, { color: COL[R.me.i], weight: 6 }).addTo(dm); L.marker(S.meet, { icon: starIcon() }).addTo(dm);
+    dm.fitBounds(L.latLngBounds(pts.concat([S.meet])).pad(0.2));
+  }, 150);
+}
+$('#share').addEventListener('click', async () => { const r = window._rec; if (!r) return; const t = `我們跑跑去｜${r.who} 跑了 ${r.km} km，${r.met ? '和大家準時會合！' : '辛苦了！'}（${r.d}）`; try { await navigator.clipboard.writeText(t); $('#shareMsg').textContent = '已複製，貼到限動或群組吧。'; } catch (e) { $('#shareMsg').textContent = t; } });
+$('#back').addEventListener('click', () => location.reload());
+
+function drawHist() { const h = store.get('rr-hist', []); $('#histCard').classList.toggle('hide', !h.length); $('#hist').innerHTML = h.slice(0, 8).map(r => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span>${esc(r.d)}・${esc(r.who)}${r.demo ? '・試跑' : ''}</span><span>${Number(r.km).toFixed(2)} km ${r.met ? '★' : ''}</span></div>`).join(''); }
+
+/* ---------- 啟動 ---------- */
+if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) $('#iosTip').classList.remove('hide');
+if (new URLSearchParams(location.search).has('demo')) $('#demo').checked = true;
+renderAll(); initMap(); drawHist();
+joinRoom().then(() => { renderAll(true); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });

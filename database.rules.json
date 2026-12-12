@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "rooms": {
+      "$room": {
+        ".read": "auth != null && $room.matches(/^[A-Z0-9]{4,12}$/)",
+        ".write": "auth != null && $room.matches(/^[A-Z0-9]{4,12}$/)",
+        "events": {
+          "$e": { ".validate": "newData.hasChildren(['type', 'ts'])" }
+        }
+      }
+    }
+  }
+}
