@@ -24,4 +24,4 @@ export const FIREBASE = {
 
 // 2) AI 調度員的 Cloudflare Worker 網址（AI 用）
 //    例如：export const AI_URL = "https://runrun-ai.你的帳號.workers.dev";
-export const AI_URL = "";
+export const AI_URL = "https://morning-cell-1347.wn01sophie.workers.dev/";
