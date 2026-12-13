@@ -15,7 +15,7 @@ const say = t => { if (!$('#voice').checked || !('speechSynthesis' in window)) r
 const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { } };
 
 /* ---------- 共享狀態 ---------- */
-const DEF = { mem: [{ n: '小快', p: 5.5, k: 5 }, { n: '小聊', p: 7, k: 4 }, { n: '小慢', p: 8, k: 3 }], start: null, meet: null, meetName: '', startName: '', extra: [], ai: null, pick: 0, route: null, startAt: 0 };
+const DEF = { mem: [{ n: '小快', p: 5.5, k: 5 }, { n: '小聊', p: 7, k: 4 }, { n: '小慢', p: 8, k: 3 }], start: null, meet: null, meetName: '', startName: '', extra: [], ai: null, pick: 0, route: null, want: [], startAt: 0 };
 let S = { ...DEF, ...store.get('rr-plan', {}) };
 let fb = null, room = null, offset = 0, joinTs = Date.now();
 let runners = {};                 // 其他人的即時狀態
@@ -252,9 +252,9 @@ async function nearby() {
   const maxK = Math.max(3, ...S.mem.map(m => m.k || 0));
   const rad = Math.round(Math.min(3000, Math.max(1200, maxK * 400 + (S.start && S.meet ? hav(S.start, S.meet) * 500 : 0))));
   const key = c.map(x => x.toFixed(3)).join(',') + '/' + rad;
-  if (placeCache.key === key && placeCache.list.length) return placeCache.list;
+  if (placeCache.key === key && placeCache.list.length) return withWants(placeCache.list);
   const saved = store.get('rr-places', null);
-  if (saved && saved.key === key && Date.now() - saved.at < 864e5 && saved.list.length) { placeCache = saved; return saved.list; }
+  if (saved && saved.key === key && Date.now() - saved.at < 864e5 && saved.list.length) { placeCache = saved; return withWants(saved.list); }
   const from = S.start || c, seen = {};
   if (!(await fromOverpass(c, rad, seen, from)) || !Object.keys(seen).length) await fromNominatim(c, rad, seen, from);
   const all = Object.values(seen);
@@ -263,7 +263,23 @@ async function nearby() {
   list.forEach((p, i) => { p.id = 'p' + (i + 1); });
   placeCache = { key, list, at: Date.now() };
   if (list.length) store.set('rr-places', placeCache);
-  return list;
+  return withWants(list);
+}
+/* 使用者指名的地點（例如「想經過駁二」）一定放進清單最前面 */
+function withWants(list) {
+  const from = S.start || S.meet, w = (S.want || []).filter(x => x && x.ll);
+  return w.map((x, i) => ({ id: 'w' + (i + 1), name: x.name, type: '指定地點', ll: x.ll, km: from ? hav(from, x.ll) : 0 }))
+    .concat(list.filter(p => !w.some(x => x.name === p.name)));
+}
+async function findPlace(name) {
+  const c = S.start || S.meet; if (!c || !name) return null;
+  const d = 0.12, vb = [c[1] - d, c[0] + d, c[1] + d, c[0] - d].map(x => x.toFixed(4)).join(',');
+  try {
+    const r = await fetchT(`https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=zh-TW&bounded=1&limit=1&viewbox=${vb}&q=${encodeURIComponent(name)}`, {}, 9000);
+    const j = r.ok ? await r.json() : [];
+    if (j[0]) return { name: String(j[0].name || name).slice(0, 30), ll: [+(+j[0].lat).toFixed(5), +(+j[0].lon).toFixed(5)] };
+  } catch (e) { console.warn('找地點', name, e); }
+  return null;
 }
 /* 沒有地點可用時，自己算一個「往外繞」的轉折點，讓快的人的支線有真的形狀 */
 function detourPoint(extraKm, side) {
@@ -298,15 +314,16 @@ $('#invite').addEventListener('click', async () => {
 async function ai(task, data) {
   if (!AI_URL) return null;
   try {
-    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
+    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), task === 'plan' ? 45000 : task === 'chat' ? 25000 : 15000);
     const r = await fetch(AI_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task, data }), signal: ctl.signal });
     clearTimeout(to);
-    if (!r.ok) return null;
+    if (!r.ok) { console.warn('AI 錯誤', task, r.status, await r.text().catch(() => '')); return null; }
     return await r.json();
-  } catch (e) { return null; }
+  } catch (e) { console.warn('AI 沒回應', task, e.name || e); return null; }
 }
 const teamInfo = c => c.rows.map(r => ({ name: r.n, pace: r.p, km: +r.tot.toFixed(1), branchKm: +r.br.toFixed(1), earlyMin: Math.round(r.slack) }));
-function chat(t, me) { const d = document.createElement('p'); d.className = 'msg' + (me ? ' me' : ''); d.textContent = t; $('#chat').append(d); $('#chat').scrollTop = 1e6; return d; }
+const chatLog = [];
+function chat(t, me) { if (t !== '…') { chatLog.push((me ? '使用者：' : '調度員：') + t); if (chatLog.length > 10) chatLog.shift(); } const d = document.createElement('p'); d.className = 'msg' + (me ? ' me' : ''); d.textContent = t; $('#chat').append(d); $('#chat').scrollTop = 1e6; return d; }
 chat(AI_URL ? '嗨！跟我說說今天想怎麼跑，我會把需求加進路線建議。' : '嗨！目前用內建規則調度。設定好 AI 網址後，我就能用 AI 回答。');
 if (AI_URL) $('#aiTag').textContent = 'AI 已連線';
 
@@ -316,13 +333,15 @@ $('#sendf').addEventListener('submit', async e => {
   S.extra = [...(S.extra || []), t].slice(-8); savePlan();
   const box = chat('…'); const c = compute();
   const places = S.start || S.meet ? await nearby() : [];
-  if ((S.start || S.meet) && !places.length) {
-    box.textContent = '附近地點資料暫時抓不到（地圖資料服務忙線），我先照真實道路排兩條不同的路線，等等可以再按一次「請 AI 建議路線」。';
-    if (S.start && S.meet) makePlan();
-    return;
-  }
-  const r = c ? await ai('chat', { message: t, wishes: S.extra, start: S.startName || (S.start ? '起點' : '還沒設定'), meet: S.meetName || (S.meet ? '會合點' : '還沒設定'), team: teamInfo(c), meetMin: Math.round(c.T), places: places.map(p => ({ name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })) }) : null;
+  const r = c ? await ai('chat', { message: t, history: chatLog.slice(0, -1).slice(-8), wishes: S.extra, start: S.startName || (S.start ? '起點' : '還沒設定'), meet: S.meetName || (S.meet ? '會合點' : '還沒設定'), team: teamInfo(c), meetMin: Math.round(c.T), places: places.map(p => ({ name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })), placesUnavailable: !places.length }) : null;
   box.textContent = r && r.text ? r.text : '收到，已加進需求。';
+  chatLog.push('調度員：' + box.textContent);
+  const want = r && typeof r.place === 'string' ? r.place.trim().slice(0, 30) : '';
+  if (want && !(S.want || []).some(x => x.name.includes(want) || want.includes(x.name))) {
+    const f = await findPlace(want);
+    if (f) { S.want = [...(S.want || []), f].slice(-3); savePlan(); chat(`在地圖上找到「${f.name}」，離起點 ${hav(S.start || S.meet, f.ll).toFixed(1)} km，會排進路線。`); }
+    else chat(`地圖上找不到「${want}」，可以換個說法（例如完整名稱）再說一次。`);
+  }
   if (S.start && S.meet) makePlan();
   else chat('先在地圖上設定起點和會合點，我就能照你的需求畫出真的路線。');
 });
@@ -339,7 +358,8 @@ async function makePlan() {
     const r = places.length ? await ai('plan', {
       start: S.startName || '起點', meet: S.meetName || '會合點', meetKmFromStart: +c.straight.toFixed(2), wishes: S.extra || [],
       team: teamInfo(c), sharedKm: +c.D.toFixed(1), meetMin: Math.round(c.T),
-      places: places.map(p => ({ id: p.id, name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) }))
+      places: places.map(p => ({ id: p.id, name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })),
+      mustInclude: places.filter(p => p.type === '指定地點').map(p => p.id)
     }) : null;
     let opts = r && Array.isArray(r.options) && r.options.length ? r.options.slice(0, 2) : null;
     if (!opts) {
@@ -650,5 +670,5 @@ function drawHist() { const h = store.get('rr-hist', []); $('#histCard').classLi
 if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) $('#iosTip').classList.remove('hide');
 if (new URLSearchParams(location.search).has('demo')) $('#demo').checked = true;
 renderAll(); initMap(); drawHist();
-joinRoom().then(() => { renderAll(true); });
+joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v6）'; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
