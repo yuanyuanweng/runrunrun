@@ -113,7 +113,7 @@ function renderPlan() {
   const minK = Math.min(...S.mem.map(m => m.k));
   const warn = S.route && S.route.mainKm > minK ? `<p class="mut">這條路線主線就有 ${S.route.mainKm.toFixed(1)} km，比最短的目標長，大家都會多跑一點。</p>`
     : !S.route && c.straight && c.straight * 1.05 > minK ? `<p class="mut">會合點直線就有 ${c.straight.toFixed(1)} km，已把主線拉長到 ${c.D.toFixed(1)} km。</p>` : '';
-  $('#plan').innerHTML = `<h2>第 ${Math.round(c.T)} 分鐘一起會合</h2><p class="mut">前 ${c.tog.toFixed(1)} km 大家配合 ${esc(c.slow.n)} 一起跑，之後各跑各的。</p>${warn}` +
+  $('#plan').innerHTML = `<h2>第 ${Math.round(c.T)} 分鐘一起會合</h2><p class="mut">＝ 最慢的 ${esc(c.slow.n)} 跑 ${c.D.toFixed(1)} km × 每公里 ${c.slow.p} 分鐘。想改時間，就改上面「跑團成員」的配速或最多 km。</p><p class="mut">前 ${c.tog.toFixed(1)} km 大家配合 ${esc(c.slow.n)} 一起跑，之後各跑各的。</p>${warn}` +
     c.rows.map(r => { const a = c.tt / c.T * 100, b = (r.tot - c.tog) * r.p / c.T * 100; return `<div class="row"><span>${esc(r.n)}</span><div class="bar"><span style="width:${a}%;background:var(--y)"></span><span style="width:${Math.min(100 - a, b)}%;background:${COL[r.i]}"></span>${r.slack > 0.3 ? `<span style="width:${r.slack / c.T * 100}%;background:repeating-linear-gradient(90deg,${COL[r.i]} 0 4px,transparent 4px 8px)"></span>` : ''}</div><span>${r.tot.toFixed(1)} km</span></div>`; }).join('') +
     `<p class="mut">${c.rows.filter(r => r.br > 0).map(r => `${esc(r.n)} 多繞 ${r.br.toFixed(1)} km`).concat(c.rows.filter(r => r.slack > 0.3).map(r => `${esc(r.n)} 會早 ${Math.round(r.slack)} 分到，可以放慢`)).join('；') || '大家配速接近，全程一起跑。'}</p>`;
 }
@@ -123,7 +123,7 @@ function renderOpts() {
   const fastNames = c ? c.rows.filter(r => r.br > 0).map(r => r.n) : [];
   $('#opts').innerHTML = o.map((p, k) => {
     const route = p.mainKm ? `<span class="mut">大家：${(p.via && p.via.length ? '經 ' + p.via.map(esc).join('→') + '，' : '')}步行路線 ${Number(p.mainKm).toFixed(1)} km${p.real === false ? '（約略）' : ''}</span>` : '';
-    const loop = p.fastKm && p.loop && p.loop.length ? `<span class="mut">${fastNames.length ? esc(fastNames.join('、')) : '快的人'}：加繞 ${p.loop.map(esc).join('→')}，多 ${(p.fastKm - p.mainKm).toFixed(1)} km</span>` : '';
+    const loop = p.fastKm && p.loop && p.loop.length ? `<span class="mut">${fastNames.length ? esc(fastNames.join('、')) : '快的人'}：加繞 ${p.loop.map(esc).join('→')}，多 ${(p.fastKm - p.mainKm).toFixed(1)} km</span>` : p.mainKm ? `<span class="mut">這條主線夠長，大家全程一起跑，不用支線</span>` : '';
     return `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${route}${loop}${p.tips && Object.keys(p.tips).length ? `<span class="mut">${Object.entries(p.tips).map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`;
   }).join('');
 }
@@ -132,8 +132,19 @@ function applyPick() {
   S.route = o && o.main && o.main.length > 1 ? { main: o.main, fast: o.fast || null, mainKm: o.mainKm, fastKm: o.fastKm || 0, via: o.via || [], loop: o.loop || [] } : null;
 }
 function resetRoute() { S.route = null; S.ai = null; S.pick = 0; }
+function renderWishes() {
+  const w = [...(S.extra || []).map((t, i) => ({ t, k: 'e' + i })), ...(S.want || []).map((x, i) => ({ t: '經過 ' + x.name, k: 'w' + i }))];
+  $('#wishes').innerHTML = w.length ? '<span class="mut">AI 記住的需求：</span>' + w.map(x => `<span class="wish">${esc(x.t)}<button type="button" data-wish="${x.k}" aria-label="刪除需求：${esc(x.t)}">×</button></span>`).join('') + '<button type="button" class="clear" data-wish="all">全部清空</button>' : '';
+}
+$('#wishes').addEventListener('click', e => {
+  const k = e.target.dataset.wish; if (!k) return;
+  if (k === 'all') { S.extra = []; S.want = []; }
+  else if (k[0] === 'e') S.extra = (S.extra || []).filter((_, i) => i !== +k.slice(1));
+  else S.want = (S.want || []).filter((_, i) => i !== +k.slice(1));
+  savePlan(); renderWishes(); chat('好，已經把需求更新了。再按一次「請 AI 建議路線」就會照新的需求排。');
+});
 function renderAll(remote) {
-  renderMem(); renderPlan(); renderOpts(); drawMarkers();
+  renderMem(); renderPlan(); renderOpts(); renderWishes(); drawMarkers();
   if (document.activeElement !== $('#meetName')) $('#meetName').value = S.meetName || '';
 }
 
@@ -270,7 +281,7 @@ async function nearby() {
   if (Object.keys(seen).length < 4) await fromOverpass(c, rad, seen, from);   // 找到太少才試 Overpass
   const all = Object.values(seen);
   const shops = all.filter(p => p.type === '便利商店').sort((a, b) => a.km - b.km).slice(0, 5);
-  const list = all.filter(p => p.type !== '便利商店').sort((a, b) => a.km - b.km).slice(0, 40).concat(shops);
+  const list = all.filter(p => p.type !== '便利商店').sort((a, b) => a.km - b.km).slice(0, 28).concat(shops);
   list.forEach((p, i) => { p.id = 'p' + (i + 1); });
   placeCache = { key, list, at: Date.now() };
   if (list.length) store.set('rr-places', placeCache);
@@ -341,8 +352,10 @@ async function ai(task, data) {
       aiErr = st === 429 ? 'Gemini 免費額度暫時用完（每分鐘次數太多），等一分鐘再試' : st === 404 ? '模型名稱不對（GEMINI_MODEL）' : st === 401 || st === 403 ? 'Gemini 金鑰沒被接受' : st === 503 ? 'Gemini 現在太忙' : 'AI 服務錯誤 ' + st;
       console.warn('AI 錯誤', task, r.status, body); return null;
     }
-    const j = await r.json();
-    if (task === 'plan' && !(j && Array.isArray(j.options) && j.options.length)) { aiErr = 'AI 回傳的格式不對'; console.warn('AI 格式', j); return null; }
+    let j = await r.json();
+    if (Array.isArray(j)) j = j.length === 1 && j[0] && typeof j[0] === 'object' && !j[0].name ? j[0] : task === 'plan' ? { options: j } : j[0] || {};   // Gemini 有時會多包一層 [ ]
+    if (task === 'plan' && j && Array.isArray(j.options)) j.options.forEach(o => { if (Array.isArray(o.tips)) o.tips = Object.fromEntries(o.tips.filter(x => x && x.who).map(x => [x.who, x.tip || ''])); });
+    if (task === 'plan' && !(j && Array.isArray(j.options) && j.options.length)) { aiErr = 'AI 回傳的格式不對' + (j && j.finish ? '：' + j.finish : ''); console.warn('AI 格式', j); return null; }
     return j;
   } catch (e) { aiErr = e.name === 'AbortError' ? 'AI 想太久逾時' : '連不到 AI'; console.warn('AI 沒回應', task, e.name || e); return null; }
 }
@@ -355,7 +368,11 @@ if (AI_URL) $('#aiTag').textContent = 'AI 已連線';
 $('#sendf').addEventListener('submit', async e => {
   e.preventDefault(); const t = $('#say').value.trim(); if (!t) return;
   $('#say').value = ''; chat(t, true);
-  S.extra = [...(S.extra || []), t].slice(-8); savePlan();
+  if (!/^((好的?|好啊|好喔|ok|okay|可以|嗯+|對|是|請|你|幫我|開始|排路線|排|吧|謝謝|thanks?)[!！。.,，～~ 吧啊喔呀囉]*)+$/i.test(t.replace(/\s/g, ''))) {
+    if (DIRECT.test(t)) { const had = (S.extra || []).length + (S.want || []).length; S.extra = [t]; S.want = []; if (had) setTimeout(() => chat('好，之前「要經過哪裡」的需求先清掉，大家直接往會合點跑。'), 0); }
+    else S.extra = [...(S.extra || []), t].slice(-6);
+  }
+  savePlan(); renderWishes();
   const box = chat('…'); const c = compute();
   const places = S.start || S.meet ? await nearby() : [];
   const r = c ? await ai('chat', { message: t, history: chatLog.slice(0, -1).slice(-8), wishes: S.extra, start: S.startName || (S.start ? '起點' : '還沒設定'), meet: S.meetName || (S.meet ? '會合點' : '還沒設定'), team: teamInfo(c), meetMin: Math.round(c.T), places: places.map(p => ({ name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })), placesUnavailable: !places.length }) : null;
@@ -375,6 +392,7 @@ $('#sendf').addEventListener('submit', async e => {
   if (S.start && S.meet) makePlan();
   else chat('先在地圖上設定起點和會合點，我就能照你的需求畫出真的路線。');
 });
+const DIRECT = /直達|直接(去|到|跑)?|不(要|用)?繞|最短|最快到|別繞/;
 /* AI 失敗時的備用路線：照使用者說過的需求挑附近地點 */
 const WISH = [
   [/便利|超商|7-?11|小七|全家|萊爾富|買水|買飲料|飲料/i, ['便利商店']],
@@ -386,7 +404,11 @@ const WISH = [
 ];
 function ruleOptions(places) {
   const said = (S.extra || []).join(' '), picks = [];
-  for (const [re, types] of WISH) if (re.test(said)) { const p = places.find(x => types.includes(x.type) && x.km <= reachKm()); if (p && !picks.includes(p)) picks.push(p); }
+  if (DIRECT.test(said)) return [
+    { name: '直達・左繞', story: '大家沿最短的步行路線直接到會合點；快的人從左側多繞一段。', via: [], loop: [], side: 1 },
+    { name: '直達・右繞', story: '大家沿最短的步行路線直接到會合點；快的人從右側多繞一段。', via: [], loop: [], side: -1 }];
+  const detour = x => hav(S.start, x.ll) + hav(x.ll, S.meet);   // 越小代表越順路
+  for (const [re, types] of WISH) if (re.test(said)) { const p = places.filter(x => types.includes(x.type) && x.km <= reachKm()).sort((a, b) => detour(a) - detour(b))[0]; if (p && !picks.includes(p)) picks.push(p); }
   places.filter(p => p.type === '指定地點').forEach(p => { if (!picks.includes(p)) picks.unshift(p); });
   if (picks.length) {
     const near = picks.filter(p => p.km <= 0.8 || p.type === '指定地點'), far = picks.filter(p => !near.includes(p));
@@ -404,20 +426,23 @@ function ruleOptions(places) {
 }
 let planning = false;
 async function makePlan() {
-  const c = compute(); if (!c || planning) return;
+  let c = compute(); if (!c || planning) return;
   if (!S.start || !S.meet) { chat('先在地圖上設定起點（用我的位置）和會合點（點地圖），我才知道附近有什麼。'); return; }
   planning = true; const btn = $('#aiPlan'); btn.disabled = true;
+  S.route = null; c = compute(); const c0 = c;   // 用起點到會合點本身來估，不受上一次路線影響
   try {
     btn.textContent = '找附近地點中…';
     const places = await nearby();
     btn.textContent = '想路線中…';
-    const maxBr = Math.max(0, ...c.rows.map(r => r.br));
-    const r = places.length ? await ai('plan', {
+    const maxBr = Math.max(0, ...c0.rows.map(r => r.br));
+    const planData = {
       start: S.startName || '起點', meet: S.meetName || '會合點', meetKmFromStart: +c.straight.toFixed(2), wishes: S.extra || [],
       team: teamInfo(c), sharedKm: +c.D.toFixed(1), meetMin: Math.round(c.T),
       places: places.map(p => ({ id: p.id, name: p.name, type: p.type, kmFromStart: +p.km.toFixed(2) })),
       mustInclude: places.filter(p => p.type === '指定地點').map(p => p.id)
-    }) : null;
+    };
+    let r = places.length ? await ai('plan', planData) : null;
+    if (!r && aiErr.startsWith('AI 回傳的格式不對')) { btn.textContent = 'AI 重想一次…'; r = await ai('plan', planData); }
     let opts = r && Array.isArray(r.options) && r.options.length ? r.options.slice(0, 2) : null;
     if (!opts) opts = ruleOptions(places);
     btn.textContent = '照真實道路畫路線…';
@@ -432,8 +457,10 @@ async function makePlan() {
       if (used.has(sig)) { via.length = 0; loop.length = 0; side = side || (n % 2 ? -1 : 1); o.story = '換個方向：大家沿步行道路直接到會合點，快的人往另一側外繞一圈。'; }   // 跟前一條一樣時改成外繞，確保兩條不同
       used.add(sig);
       const main = await walkRoute([S.start, ...via.map(p => p.ll), S.meet]);
+      S.route = { mainKm: main.km }; const brHere = Math.max(0, ...compute().rows.map(r => r.br)); S.route = null;   // 這條路線快的人還要多跑多少
+      if (brHere <= 0) { loop.length = 0; side = 0; }
       let fastPts = loop.length ? [S.start, ...via.map(p => p.ll), ...loop.map(p => p.ll), S.meet] : null;
-      if (!fastPts && (side || maxBr > 0)) fastPts = [S.start, ...via.map(p => p.ll), detourPoint(maxBr || 1, side || (n % 2 ? -1 : 1)), S.meet];
+      if (!fastPts && brHere > 0) fastPts = [S.start, ...via.map(p => p.ll), detourPoint(brHere, side || (n % 2 ? -1 : 1)), S.meet];
       let fast = fastPts ? await walkRoute(fastPts) : null;
       if (fast && fast.km - main.km < 0.2) fast = null;   // 主線已經夠長，不用支線
       const loopNames = !fast ? [] : loop.length ? loop.map(p => p.name) : fast ? [(side || (n % 2 ? -1 : 1)) > 0 ? '左側外繞一圈' : '右側外繞一圈'] : [];
@@ -449,7 +476,7 @@ async function makePlan() {
     if (!places.length) chat('附近地點暫時抓不到，先給你兩條照真實道路往不同方向繞的路線。');
     if (built.length && built[0].real === false) chat('步行路線服務暫時連不上，路線先用直線估算。');
   } finally {
-    planning = false; btn.disabled = false; btn.textContent = '請 AI 建議路線怎麼走';
+    planning = false; btn.disabled = false; btn.textContent = '請 AI 建議路線怎麼走'; renderAll();
   }
 }
 $('#aiPlan').addEventListener('click', makePlan);
@@ -724,5 +751,5 @@ function drawHist() { const h = store.get('rr-hist', []); $('#histCard').classLi
 if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) $('#iosTip').classList.remove('hide');
 if (new URLSearchParams(location.search).has('demo')) $('#demo').checked = true;
 renderAll(); initMap(); drawHist();
-joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v10）'; });
+joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v14）'; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
