@@ -265,20 +265,26 @@ async function nearby() {
   if (list.length) store.set('rr-places', placeCache);
   return withWants(list);
 }
+const reachKm = () => Math.max(1.5, ...S.mem.map(m => m.k || 0)) * 0.6;   // 指名地點離起點最多多遠才排得進來
+const CHAIN = /7-?eleven|7-11|小七|全家|familymart|萊爾富|hi-?life|ok ?mart|便利商店|超商/i;
 /* 使用者指名的地點（例如「想經過駁二」）一定放進清單最前面 */
 function withWants(list) {
-  const from = S.start || S.meet, w = (S.want || []).filter(x => x && x.ll);
+  const from = S.start || S.meet, w = (S.want || []).filter(x => x && x.ll && (!from || hav(from, x.ll) <= reachKm()));
   return w.map((x, i) => ({ id: 'w' + (i + 1), name: x.name, type: '指定地點', ll: x.ll, km: from ? hav(from, x.ll) : 0 }))
     .concat(list.filter(p => !w.some(x => x.name === p.name)));
 }
 async function findPlace(name) {
   const c = S.start || S.meet; if (!c || !name) return null;
-  const d = 0.12, vb = [c[1] - d, c[0] + d, c[1] + d, c[0] - d].map(x => x.toFixed(4)).join(',');
-  try {
-    const r = await fetchT(`https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=zh-TW&bounded=1&limit=1&viewbox=${vb}&q=${encodeURIComponent(name)}`, {}, 9000);
-    const j = r.ok ? await r.json() : [];
-    if (j[0]) return { name: String(j[0].name || name).slice(0, 30), ll: [+(+j[0].lat).toFixed(5), +(+j[0].lon).toFixed(5)] };
-  } catch (e) { console.warn('找地點', name, e); }
+  const dLat = Math.max(0.02, reachKm() / 111), dLon = dLat / Math.cos(c[0] * Math.PI / 180);
+  const vb = [c[1] - dLon, c[0] + dLat, c[1] + dLon, c[0] - dLat].map(x => x.toFixed(4)).join(',');
+  for (const bounded of [1, 0]) {
+    try {
+      const r = await fetchT(`https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=zh-TW&countrycodes=tw&limit=10&bounded=${bounded}&viewbox=${vb}&q=${encodeURIComponent(name)}`, {}, 9000);
+      const j = r.ok ? await r.json() : [];
+      const best = j.map(x => ({ name: String(x.name || name).slice(0, 30), ll: [+(+x.lat).toFixed(5), +(+x.lon).toFixed(5)] })).sort((a, b) => hav(c, a.ll) - hav(c, b.ll))[0];
+      if (best) return best;
+    } catch (e) { console.warn('找地點', name, e); }
+  }
   return null;
 }
 /* 沒有地點可用時，自己算一個「往外繞」的轉折點，讓快的人的支線有真的形狀 */
@@ -337,10 +343,15 @@ $('#sendf').addEventListener('submit', async e => {
   box.textContent = r && r.text ? r.text : '收到，已加進需求。';
   chatLog.push('調度員：' + box.textContent);
   const want = r && typeof r.place === 'string' ? r.place.trim().slice(0, 30) : '';
-  if (want && !(S.want || []).some(x => x.name.includes(want) || want.includes(x.name))) {
-    const f = await findPlace(want);
-    if (f) { S.want = [...(S.want || []), f].slice(-3); savePlan(); chat(`在地圖上找到「${f.name}」，離起點 ${hav(S.start || S.meet, f.ll).toFixed(1)} km，會排進路線。`); }
-    else chat(`地圖上找不到「${want}」，可以換個說法（例如完整名稱）再說一次。`);
+  const lc = x => x.toLowerCase().replace(/[\s-]/g, '');
+  const inList = want && places.find(p => lc(p.name).includes(lc(want)) || lc(want).includes(lc(p.name)));
+  if (want && CHAIN.test(want)) { /* 連鎖店或類別：附近清單裡本來就有，AI 會挑最近的那間，不另外搜尋 */ }
+  else if (want && !inList && !(S.want || []).some(x => x.name.includes(want) || want.includes(x.name))) {
+    const f = await findPlace(want), from = S.start || S.meet;
+    const km = f && from ? hav(from, f.ll) : 0;
+    if (!f) chat(`地圖上找不到「${want}」，可以換個說法（例如完整名稱）再說一次。`);
+    else if (km > reachKm()) chat(`找到「${f.name}」，但離起點 ${km.toFixed(1)} km，超過今天大家能跑的距離，先不排進去。可以把起點或會合點改到它附近。`);
+    else { S.want = [...(S.want || []), f].slice(-3); savePlan(); chat(`在地圖上找到「${f.name}」，離起點 ${km.toFixed(1)} km，會排進路線。`); }
   }
   if (S.start && S.meet) makePlan();
   else chat('先在地圖上設定起點和會合點，我就能照你的需求畫出真的路線。');
@@ -373,8 +384,9 @@ async function makePlan() {
     const built = [], used = new Set();
     for (let n = 0; n < opts.length; n++) {
       const o = opts[n];
-      const via = (Array.isArray(o.via) ? o.via : []).map(id => byId[id]).filter(Boolean).slice(0, 3);
-      const loop = (Array.isArray(o.loop) ? o.loop : []).map(id => byId[id]).filter(Boolean).slice(0, 2);
+      const near = p => p && p.km <= reachKm();
+      const via = (Array.isArray(o.via) ? o.via : []).map(id => byId[id]).filter(near).slice(0, 3);
+      const loop = (Array.isArray(o.loop) ? o.loop : []).map(id => byId[id]).filter(near).slice(0, 2);
       let sig = via.map(p => p.id).join() + '|' + loop.map(p => p.id).join(), side = o.side || 0;
       if (used.has(sig)) { via.length = 0; loop.length = 0; side = side || (n % 2 ? -1 : 1); o.story = '換個方向：大家沿步行道路直接到會合點，快的人往另一側外繞一圈。'; }   // 跟前一條一樣時改成外繞，確保兩條不同
       used.add(sig);
@@ -670,5 +682,5 @@ function drawHist() { const h = store.get('rr-hist', []); $('#histCard').classLi
 if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) $('#iosTip').classList.remove('hide');
 if (new URLSearchParams(location.search).has('demo')) $('#demo').checked = true;
 renderAll(); initMap(); drawHist();
-joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v6）'; });
+joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v7）'; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
