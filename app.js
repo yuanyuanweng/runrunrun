@@ -120,11 +120,15 @@ function renderPlan() {
 function renderOpts() {
   const o = S.ai && Array.isArray(S.ai.opts) ? S.ai.opts : [];
   const c = compute();
-  const fastNames = c ? c.rows.filter(r => r.br > 0).map(r => r.n) : [];
+  const names = S.mem.map(m => m.n);
+  const fastFor = km => { const keep = S.route; S.route = { mainKm: km }; const cc = compute(); S.route = keep; return cc ? cc.rows.filter(r => r.br > 0).map(r => r.n) : []; };
+  const cleanTips = t => Object.entries(t && typeof t === 'object' ? t : {}).map(([n, v]) => [String(n).trim(), String(v || '').trim()]).filter(([n, v]) => names.includes(n) && v && v !== n);
   $('#opts').innerHTML = o.map((p, k) => {
+    const fastNames = p.mainKm ? fastFor(p.mainKm) : [];
+    const tips = cleanTips(p.tips);
     const route = p.mainKm ? `<span class="mut">大家：${(p.via && p.via.length ? '經 ' + p.via.map(esc).join('→') + '，' : '')}步行路線 ${Number(p.mainKm).toFixed(1)} km${p.real === false ? '（約略）' : ''}</span>` : '';
     const loop = p.fastKm && p.loop && p.loop.length ? `<span class="mut">${fastNames.length ? esc(fastNames.join('、')) : '快的人'}：加繞 ${p.loop.map(esc).join('→')}，多 ${(p.fastKm - p.mainKm).toFixed(1)} km</span>` : p.mainKm ? `<span class="mut">這條主線夠長，大家全程一起跑，不用支線</span>` : '';
-    return `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${route}${loop}${p.tips && Object.keys(p.tips).length ? `<span class="mut">${Object.entries(p.tips).map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`;
+    return `<button class="opt" type="button" data-k="${k}" aria-pressed="${k === (S.pick || 0)}"><b style="font-weight:400;font-size:19px">${esc(p.name)}</b><span>${esc(p.story)}</span>${route}${loop}${tips.length ? `<span class="mut">${tips.map(([n, t]) => esc(n) + '：' + esc(t)).join('　')}</span>` : ''}</button>`;
   }).join('');
 }
 function applyPick() {
@@ -751,5 +755,5 @@ function drawHist() { const h = store.get('rr-hist', []); $('#histCard').classLi
 if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) $('#iosTip').classList.remove('hide');
 if (new URLSearchParams(location.search).has('demo')) $('#demo').checked = true;
 renderAll(); initMap(); drawHist();
-joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v14）'; });
+joinRoom().then(() => { renderAll(true); $('#privacy').textContent += '（版本 v15）'; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
